@@ -63,8 +63,100 @@ class ExportFrameRenderer {
         mediaProvider: MemorySafeMediaFrameProvider,
         fontCache: Map<String, Typeface>
     ) {
+        renderFrameInternal(
+            canvas = canvas,
+            width = width,
+            height = height,
+            project = project,
+            playheadMs = playheadMs,
+            mediaProvider = mediaProvider,
+            fontCache = fontCache,
+            skipClipId = null,
+            drawBackground = true,
+            includeVignette = true
+        )
+    }
+
+    /**
+     * Renders only non-GPU-video layers (Text, Charts, Maps, Investigative overlays, Images, Borders, VFX)
+     * onto a transparent overlay Canvas so GLES compositor can hardware-blend over the OES video texture.
+     * Returns true if at least one overlay or VFX item was drawn.
+     */
+    fun renderNonVideoOverlayFrame(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        project: StudioProject,
+        playheadMs: Long,
+        mediaProvider: MemorySafeMediaFrameProvider,
+        fontCache: Map<String, Typeface>,
+        gpuVideoClipId: String,
+        includeVignette: Boolean = false
+    ): Boolean {
+        val layerStateMap = project.trackLayers.associateBy { it.trackType }
+        val hasVisualOverlay = project.clips.any { clip ->
+            clip.id != gpuVideoClipId &&
+                (clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.GRAPHICS || clip.trackType == TrackType.TEXT) &&
+                !clip.isHidden &&
+                (layerStateMap[clip.trackType]?.isVisible != false) &&
+                playheadMs in clip.startMs..clip.endMs
+        }
+        val hasActiveVfx = project.clips.any { clip ->
+            clip.trackType == TrackType.VFX &&
+                !clip.isHidden &&
+                (layerStateMap[TrackType.VFX]?.isVisible != false) &&
+                playheadMs in clip.startMs..clip.endMs &&
+                clip.vfxConfig != null &&
+                clip.vfxConfig.effectType != VfxEffectType.NONE &&
+                clip.vfxConfig.effectType != VfxEffectType.CAMERA_SHAKE
+        }
+        val gpuClip = project.clips.firstOrNull { it.id == gpuVideoClipId }
+        val gpuClipHasExtraOverlays = gpuClip != null && (
+            gpuClip.borderConfig.style != BorderShapeStyle.NONE ||
+                gpuClip.textConfig != null ||
+                gpuClip.chartConfig != null ||
+                gpuClip.mapConfig != null ||
+                gpuClip.investigativeConfig != null ||
+                KeyframeInterpolator.evaluate(gpuClip, playheadMs).let { it.glowBoost > 0.05f || it.glitchIntensity > 0.08f || it.flashAlpha > 0.02f } ||
+                TransitionAndChromaEngine.evaluateTransition(gpuClip, playheadMs).flashAlpha > 0.02f
+            )
+
+        if (!hasVisualOverlay && !hasActiveVfx && !gpuClipHasExtraOverlays && !includeVignette) {
+            return false
+        }
+
+        canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
+        renderFrameInternal(
+            canvas = canvas,
+            width = width,
+            height = height,
+            project = project,
+            playheadMs = playheadMs,
+            mediaProvider = mediaProvider,
+            fontCache = fontCache,
+            skipClipId = gpuVideoClipId,
+            drawBackground = false,
+            includeVignette = includeVignette
+        )
+        return true
+    }
+
+    private fun renderFrameInternal(
+        canvas: Canvas,
+        width: Int,
+        height: Int,
+        project: StudioProject,
+        playheadMs: Long,
+        mediaProvider: MemorySafeMediaFrameProvider,
+        fontCache: Map<String, Typeface>,
+        skipClipId: String?,
+        drawBackground: Boolean,
+        includeVignette: Boolean
+    ) {
         mediaProvider.flushDeferredRecycles()
-        canvas.drawColor(Color.parseColor("#0A0C12"))
+        if (drawBackground) {
+            canvas.drawColor(Color.parseColor("#0A0C12"))
+        }
         val layerStateMap = project.trackLayers.associateBy { it.trackType }
 
         val activeAdj = project.clips
@@ -108,6 +200,7 @@ class ExportFrameRenderer {
         } else 0f
 
         visualClips.forEach { clip ->
+            val skipBaseMediaOnly = (clip.id == skipClipId)
             val xform = KeyframeInterpolator.evaluate(clip, playheadMs)
             val trans = TransitionAndChromaEngine.evaluateTransition(clip, playheadMs)
             val mergedGrade = if (clip.trackType == TrackType.VIDEO || hasAdj) {
@@ -174,19 +267,23 @@ class ExportFrameRenderer {
             }
 
             val remappedLocalMs = clip.computeSourcePositionMs(playheadMs)
-            val mediaBmp = if (clip.mediaSource?.isVideo == true) {
-                mediaProvider.getVideoFrame(
-                    clip = clip,
-                    remappedTimeMs = remappedLocalMs,
-                    chromaKeyEnabled = mergedGrade.chromaKeyEnabled,
-                    chromaKeyStrength = mergedGrade.chromaKeyStrength
-                )
-            } else {
-                mediaProvider.getImageBitmap(
-                    clip = clip,
-                    chromaKeyEnabled = mergedGrade.chromaKeyEnabled,
-                    chromaKeyStrength = mergedGrade.chromaKeyStrength
-                )
+            val mediaBmp = when {
+                skipBaseMediaOnly -> null
+                clip.mediaSource?.isVideo == true -> {
+                    mediaProvider.getVideoFrame(
+                        clip = clip,
+                        remappedTimeMs = remappedLocalMs,
+                        chromaKeyEnabled = mergedGrade.chromaKeyEnabled,
+                        chromaKeyStrength = mergedGrade.chromaKeyStrength
+                    )
+                }
+                else -> {
+                    mediaProvider.getImageBitmap(
+                        clip = clip,
+                        chromaKeyEnabled = mergedGrade.chromaKeyEnabled,
+                        chromaKeyStrength = mergedGrade.chromaKeyStrength
+                    )
+                }
             }
 
             canvas.save()
@@ -289,17 +386,19 @@ class ExportFrameRenderer {
             vfxClip.vfxConfig?.let { drawVfxToCanvas(canvas, width, height, it, playheadMs) }
         }
 
-        val vig = if (hasAdj) activeAdj.vignette else 0.12f
-        if (vig > 0.02f) {
-            val vigPaint = Paint().apply {
-                shader = RadialGradient(
-                    width / 2f, height / 2f, maxOf(width, height) * 0.72f,
-                    intArrayOf(0x00000000, ((vig * 190).toInt().coerceIn(0, 220) shl 24)),
-                    floatArrayOf(0.45f, 1f),
-                    Shader.TileMode.CLAMP
-                )
+        if (includeVignette) {
+            val vig = if (hasAdj) activeAdj.vignette else 0.12f
+            if (vig > 0.02f) {
+                val vigPaint = Paint().apply {
+                    shader = RadialGradient(
+                        width / 2f, height / 2f, maxOf(width, height) * 0.72f,
+                        intArrayOf(0x00000000, ((vig * 190).toInt().coerceIn(0, 220) shl 24)),
+                        floatArrayOf(0.45f, 1f),
+                        Shader.TileMode.CLAMP
+                    )
+                }
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), vigPaint)
             }
-            canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), vigPaint)
         }
     }
 

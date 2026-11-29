@@ -179,6 +179,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             _project.value = ready
             _selectedClipId.value = ready.clips.firstOrNull()?.id
             _playheadMs.value = 0L
+            liveAudioEngine.syncToPlayhead(getApplication(), ready, 0L, isPlaying = false, forceSeek = true)
         }
     }
 
@@ -228,6 +229,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _project.value = prev
         _canUndo.value = undoStack.isNotEmpty()
         _canRedo.value = redoStack.isNotEmpty()
+        liveAudioEngine.updateProjectSnapshot(prev)
+        liveAudioEngine.syncToPlayhead(getApplication(), prev, _playheadMs.value, isPlaying = _isPlaying.value, forceSeek = true)
         scheduleAutoSave(prev)
     }
 
@@ -237,6 +240,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         _project.value = next
         _canUndo.value = undoStack.isNotEmpty()
         _canRedo.value = redoStack.isNotEmpty()
+        liveAudioEngine.updateProjectSnapshot(next)
+        liveAudioEngine.syncToPlayhead(getApplication(), next, _playheadMs.value, isPlaying = _isPlaying.value, forceSeek = true)
         scheduleAutoSave(next)
     }
 
@@ -969,6 +974,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             )
             commitProject(proj.copy(clips = proj.clips + clip))
             _selectedClipId.value = clip.id
+            _project.value?.let { updatedProj ->
+                liveAudioEngine.syncToPlayhead(
+                    context = getApplication(),
+                    project = updatedProj,
+                    playheadMs = _playheadMs.value,
+                    isPlaying = _isPlaying.value,
+                    forceSeek = true
+                )
+            }
         }
     }
 

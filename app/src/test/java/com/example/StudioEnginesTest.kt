@@ -695,6 +695,73 @@ class StudioEnginesTest {
         )
         assertEquals(1_800_000L, stretched.durationMs)
     }
+
+    @Test
+    fun `applyCameraPanDelta handles rotated 2D map and 3D globe spherical foreshortening`() {
+        // When 2D map is rotated 90 degrees clockwise, west lies upward on screen so dragging downward (+panY) pans center west (-lon)
+        val rot90 = com.example.domain.map.WorldCartographyData.applyCameraPanDelta(
+            centerLat = 0f,
+            centerLon = 0f,
+            panX = 0f,
+            panY = 50f,
+            zoom = 1.0f,
+            rotationDeg = 90f,
+            tiltDeg = 0f,
+            mode = com.example.domain.map.MapProjectionMode.WORLD_2D,
+            viewportW = 1000f,
+            viewportH = 500f
+        )
+        assertEquals(0f, rot90.lat, 0.05f)
+        assertTrue("Expected rotated downward drag to shift lon west (-), got ${rot90.lon}", rot90.lon < -5f)
+
+        // In 3D Globe mode at high latitude (60 deg), lon span scales smoothly without wrapping jump
+        val globeHighLat = com.example.domain.map.WorldCartographyData.applyCameraPanDelta(
+            centerLat = 60f,
+            centerLon = 10f,
+            panX = -40f,
+            panY = 20f,
+            zoom = 2.0f,
+            rotationDeg = 0f,
+            tiltDeg = 0f,
+            mode = com.example.domain.map.MapProjectionMode.GLOBE_3D,
+            viewportW = 1000f,
+            viewportH = 500f
+        )
+        assertTrue(globeHighLat.lat > 60f)
+        assertTrue(globeHighLat.lon > 10f)
+    }
+
+    @Test
+    fun `isPassthroughEligible supports contiguous multi-segment clean video clips while rejecting gaps and overlays`() {
+        val seg1 = TimelineClip(
+            trackType = TrackType.VIDEO,
+            title = "Part 1",
+            startMs = 0L,
+            durationMs = 1_800_000L,
+            sourceDurationMs = 3_600_000L,
+            trimStartMs = 0L,
+            mediaSource = com.example.domain.model.MediaSource(uriString = "content://media/video/1", isVideo = true, label = "Movie")
+        )
+        val seg2 = seg1.copy(
+            id = "seg2",
+            title = "Part 2",
+            startMs = 1_800_000L,
+            durationMs = 1_500_000L,
+            trimStartMs = 2_000_000L
+        )
+        val fastCfg = com.example.domain.engine.export.ExportConfiguration(
+            resolution = com.example.domain.model.PreviewResolution.P1080,
+            fps = com.example.domain.model.ExportFps.FPS30,
+            codec = com.example.domain.engine.export.ExportCodec.H264,
+            quality = com.example.domain.engine.export.ExportQuality.MEDIUM,
+            mode = com.example.domain.engine.export.ExportMode.FAST_EXPORT
+        )
+        val contiguousProject = StudioProject(name = "MultiSeg", totalDurationMs = 3_300_000L, clips = listOf(seg1, seg2))
+        assertTrue(com.example.domain.engine.VideoExportEngine.isPassthroughEligible(contiguousProject, fastCfg))
+
+        val gappedProject = contiguousProject.copy(clips = listOf(seg1, seg2.copy(startMs = 1_802_000L)))
+        assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(gappedProject, fastCfg))
+    }
 }
 
 

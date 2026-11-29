@@ -1809,18 +1809,29 @@ private fun VideoSurfacePreview(
         }
     }
 
-    LaunchedEffect(isPlaying, isPrepared, playbackSpeed) {
+    LaunchedEffect(isPlaying, isPrepared, uriString) {
         val mp = mediaPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
-        runCatching {
-            val dur = mp.duration.toLong().coerceAtLeast(1L)
-            val targetMs = latestPlayheadLocalMs.coerceIn(0L, (dur - 1L).coerceAtLeast(0L))
-            val quantizedSpeed = ((playbackSpeed.coerceIn(0.25f, 3.0f) * 20f).toInt() / 20f)
-            if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && isPlaying && abs(quantizedSpeed - lastAppliedSpeed) > 0.04f) {
-                mp.playbackParams = PlaybackParams().apply { speed = quantizedSpeed }
-                lastAppliedSpeed = quantizedSpeed
+        if (!isPlaying) {
+            runCatching {
+                if (mp.isPlaying) mp.pause()
+                val dur = mp.duration.toLong().coerceAtLeast(1L)
+                val targetMs = latestPlayheadLocalMs.coerceIn(0L, (dur - 1L).coerceAtLeast(0L))
+                seekSurfaceMp(mp, targetMs, exact = true)
+                lastSeekTargetMs = targetMs
             }
-            if (isPlaying) {
+            return@LaunchedEffect
+        }
+
+        while (true) {
+            runCatching {
+                val dur = mp.duration.toLong().coerceAtLeast(1L)
+                val targetMs = latestPlayheadLocalMs.coerceIn(0L, (dur - 1L).coerceAtLeast(0L))
+                val quantizedSpeed = ((latestPlaybackSpeed.coerceIn(0.25f, 3.0f) * 20f).toInt() / 20f)
+                if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(quantizedSpeed - lastAppliedSpeed) > 0.04f) {
+                    mp.playbackParams = PlaybackParams().apply { speed = quantizedSpeed }
+                    lastAppliedSpeed = quantizedSpeed
+                }
                 if (targetMs >= dur - 25L) {
                     if (mp.isPlaying) mp.pause()
                     seekSurfaceMp(mp, dur - 1L, exact = true)
@@ -1828,38 +1839,32 @@ private fun VideoSurfacePreview(
                     seekSurfaceMp(mp, targetMs, exact = true)
                     lastPlayingSeekWallMs = SystemClock.elapsedRealtime()
                     mp.start()
+                } else {
+                    val nowWall = SystemClock.elapsedRealtime()
+                    val diff = abs(mp.currentPosition.toLong() - targetMs)
+                    if (diff > 260L && (nowWall - lastPlayingSeekWallMs) > 380L) {
+                        lastPlayingSeekWallMs = nowWall
+                        seekSurfaceMp(mp, targetMs, exact = true)
+                    }
                 }
-            } else {
-                if (mp.isPlaying) mp.pause()
-                seekSurfaceMp(mp, targetMs, exact = true)
-                lastSeekTargetMs = targetMs
             }
+            kotlinx.coroutines.delay(180L)
         }
     }
 
-    LaunchedEffect(playheadLocalMs, isPrepared, isPlaying) {
+    LaunchedEffect(playheadLocalMs, isPrepared) {
+        if (latestIsPlaying) return@LaunchedEffect
         val mp = mediaPlayer ?: return@LaunchedEffect
         if (!isPrepared) return@LaunchedEffect
         val dur = runCatching { mp.duration.toLong() }.getOrDefault(1L).coerceAtLeast(1L)
         val targetMs = playheadLocalMs.coerceIn(0L, (dur - 1L).coerceAtLeast(0L))
-        if (!isPlaying) {
-            if (abs(targetMs - lastSeekTargetMs) >= 45L) {
-                lastSeekTargetMs = targetMs
-                runCatching { seekSurfaceMp(mp, targetMs, exact = false) }
-            }
-            kotlinx.coroutines.delay(110L)
+        if (abs(targetMs - lastSeekTargetMs) >= 40L) {
+            lastSeekTargetMs = targetMs
+            runCatching { seekSurfaceMp(mp, targetMs, exact = false) }
+        }
+        kotlinx.coroutines.delay(100L)
+        if (!latestIsPlaying) {
             runCatching { seekSurfaceMp(mp, targetMs, exact = true) }
-        } else {
-            if (targetMs >= dur - 25L) {
-                runCatching { if (mp.isPlaying) mp.pause() }
-                return@LaunchedEffect
-            }
-            val nowWall = SystemClock.elapsedRealtime()
-            val diff = abs(runCatching { mp.currentPosition.toLong() }.getOrDefault(targetMs) - targetMs)
-            if (diff > 420L && (nowWall - lastPlayingSeekWallMs) > 480L) {
-                lastPlayingSeekWallMs = nowWall
-                runCatching { seekSurfaceMp(mp, targetMs, exact = true) }
-            }
         }
     }
 

@@ -453,8 +453,10 @@ private class IncrementalAudioSourceReader(
     private var ringStartSample: Long = 0L
     private var ringCount: Int = 0
     private var totalSourceRead: Long = 0L
+    private var resamplePhaseAcc: Double = 0.0
 
     fun open(): Boolean {
+        resamplePhaseAcc = 0.0
         if (pathOrUri.endsWith(".wav", ignoreCase = true) && !pathOrUri.startsWith("content://")) {
             val f = File(pathOrUri)
             if (f.exists() && f.length() > 44L) {
@@ -595,17 +597,16 @@ private class IncrementalAudioSourceReader(
                                 .coerceIn(0, framesInChunk)
                         } else 0
                         val ratio = targetSampleRate.toDouble() / srcSampleRate.toDouble()
-                        var acc = 0.0
                         for (f in 0 until framesInChunk) {
                             var sum = 0
                             for (c in 0 until ch) sum += outBuf.short.toInt()
                             if (f >= skipFrames) {
                                 totalSourceRead++
                                 val avg = (sum / ch).toShort()
-                                acc += ratio
-                                while (acc >= 1.0 && ringCount < ringCapacity) {
+                                resamplePhaseAcc += ratio
+                                while (resamplePhaseAcc >= 1.0 && ringCount < ringCapacity) {
                                     ring[ringCount++] = avg
-                                    acc -= 1.0
+                                    resamplePhaseAcc -= 1.0
                                 }
                             }
                         }
@@ -629,6 +630,7 @@ private class IncrementalAudioSourceReader(
     }
 
     private fun restartSourceForLoop(): Boolean {
+        resamplePhaseAcc = 0.0
         wavStream?.let { old ->
             runCatching { old.close() }
             wavStream = null

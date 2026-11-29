@@ -10,12 +10,15 @@ import android.content.Intent
 import android.content.pm.ServiceInfo
 import android.os.Build
 import android.os.IBinder
+import android.os.PowerManager
 import androidx.core.app.NotificationCompat
 import com.example.MainActivity
 import com.example.domain.engine.ExportResult
 import com.example.domain.engine.MediaProbeHelper
 
 class VideoExportForegroundService : Service() {
+
+    private var exportWakeLock: PowerManager.WakeLock? = null
 
     companion object {
         const val CHANNEL_ID = "chitraflow_export_channel"
@@ -185,6 +188,7 @@ class VideoExportForegroundService : Service() {
         }
 
         ensureChannels(this)
+        acquireWakeLockSafely()
         val title = intent?.getStringExtra(EXTRA_TITLE) ?: "ChitraFlow Studio"
         val subtitle = intent?.getStringExtra(EXTRA_SUBTITLE) ?: "ভিডিও এক্সপোর্ট চলছে..."
         val notification = buildProgressNotification(this, fallbackTitle = title, fallbackSubtitle = subtitle)
@@ -219,7 +223,29 @@ class VideoExportForegroundService : Service() {
         super.onDestroy()
     }
 
+    private fun acquireWakeLockSafely() {
+        runCatching {
+            val pm = getSystemService(Context.POWER_SERVICE) as? PowerManager ?: return
+            val existing = exportWakeLock
+            if (existing?.isHeld == true) return
+            val lock = pm.newWakeLock(PowerManager.PARTIAL_WAKE_LOCK, "ChitraFlow::VideoExportWakeLock")
+            lock.setReferenceCounted(false)
+            lock.acquire(6L * 60L * 60L * 1000L) // Max 6h safety timeout
+            exportWakeLock = lock
+        }
+    }
+
+    private fun releaseWakeLockSafely() {
+        runCatching {
+            exportWakeLock?.let { lock ->
+                if (lock.isHeld) lock.release()
+            }
+            exportWakeLock = null
+        }
+    }
+
     private fun stopForegroundSafely() {
+        releaseWakeLockSafely()
         runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.N) {
                 stopForeground(STOP_FOREGROUND_REMOVE)

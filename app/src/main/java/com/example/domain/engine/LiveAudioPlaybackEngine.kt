@@ -232,7 +232,7 @@ class LiveAudioPlaybackEngine {
                             } else {
                                 val currentPos = slot.player.currentPosition.toLong()
                                 val drift = abs(currentPos - safeSeekMs)
-                                if ((forceSeek || drift > 360L) && (nowWall - slot.lastSeekWallMs > 420L || forceSeek)) {
+                                if ((forceSeek || drift > 240L) && (nowWall - slot.lastSeekWallMs > 320L || forceSeek)) {
                                     seekMediaPlayerExact(slot.player, safeSeekMs)
                                     slot.lastSeekWallMs = nowWall
                                 }
@@ -335,10 +335,24 @@ class LiveAudioPlaybackEngine {
                 val pastEnd = dur > 0L && targetMs >= dur - 25L && clip.trackType != TrackType.MUSIC
                 if (isEnginePlaying && inRange && gain > 0.001f && !pastEnd) {
                     runCatching {
+                        val localNorm = if (clip.durationMs > 0L) {
+                            ((nowMs - clip.startMs).toFloat() / clip.durationMs.toFloat()).coerceIn(0f, 1f)
+                        } else 0f
+                        val effSpeed = SpeedRampEngine.evaluateEffectiveSpeedAt(
+                            profile = clip.speedRamp,
+                            normalizedTime = localNorm,
+                            baseSpeed = clip.playbackSpeed
+                        ).coerceIn(0.25f, 3.0f)
+                        if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(effSpeed - 1.0f) > 0.04f) {
+                            readyMp.playbackParams = PlaybackParams().apply { speed = effSpeed }
+                            slot.lastAppliedSpeed = effSpeed
+                        }
                         seekMediaPlayerExact(readyMp, safeMs)
                         slot.lastSeekWallMs = SystemClock.elapsedRealtime()
                         readyMp.start()
                     }
+                } else if (inRange) {
+                    runCatching { seekMediaPlayerExact(readyMp, safeMs) }
                 }
             }
             mp.prepareAsync()

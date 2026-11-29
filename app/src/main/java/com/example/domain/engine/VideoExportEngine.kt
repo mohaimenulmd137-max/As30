@@ -1,9 +1,12 @@
 package com.example.domain.engine
 
 import android.content.Context
+import android.graphics.Bitmap
+import android.graphics.Canvas
 import android.graphics.Typeface
 import android.media.MediaCodec
 import android.media.MediaCodecInfo
+import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMuxer
 import android.net.Uri
@@ -25,18 +28,25 @@ import com.example.domain.engine.export.ExportRecoveryRecord
 import com.example.domain.engine.export.ExportRecoveryStore
 import com.example.domain.engine.export.ExportStorageManager
 import com.example.domain.engine.export.ExportThermalLevel
+import com.example.domain.engine.export.GlesVideoExportCompositor
 import com.example.domain.engine.export.MemorySafeMediaFrameProvider
 import com.example.domain.engine.export.ResolvedEncoderChoice
 import com.example.domain.engine.export.StreamingAudioExportSession
 import com.example.domain.engine.export.StreamingExportTarget
 import com.example.domain.engine.export.ThermalMonitor
 import com.example.domain.model.AspectRatioPreset
+import com.example.domain.model.BlendModeOption
+import com.example.domain.model.BorderShapeStyle
 import com.example.domain.model.ExportFps
+import com.example.domain.model.LumetriColorGrade
+import com.example.domain.model.MaskShape
 import com.example.domain.model.PreviewResolution
 import com.example.domain.model.StudioFontOption
 import com.example.domain.model.StudioProject
 import com.example.domain.model.TimelineClip
 import com.example.domain.model.TrackType
+import com.example.domain.model.TransitionType
+import com.example.domain.model.VfxEffectType
 import kotlinx.coroutines.CancellationException
 import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.delay
@@ -44,6 +54,9 @@ import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.withContext
 import java.io.IOException
 import java.util.UUID
+import kotlin.math.abs
+import kotlin.math.cos
+import kotlin.math.sin
 
 data class ExportResult(
     val success: Boolean,
@@ -174,6 +187,8 @@ object VideoExportEngine {
         var streamingTarget: StreamingExportTarget? = null
         var videoCodec: MediaCodec? = null
         var inputSurface: Surface? = null
+        var glesCompositor: GlesVideoExportCompositor? = null
+        var overlayBitmap: Bitmap? = null
         var audioSession: StreamingAudioExportSession? = null
         var mediaProvider: MemorySafeMediaFrameProvider? = null
         var muxerStarted = false
@@ -299,6 +314,19 @@ object VideoExportEngine {
             val fontCache = preloadTypefaces(context, project)
             val frameRenderer = ExportFrameRenderer()
 
+            if (canUseGlesVideoPipeline(project)) {
+                val gl = GlesVideoExportCompositor(context, width, height)
+                if (gl.initialize(openedSurface)) {
+                    glesCompositor = gl
+                    overlayBitmap = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888)
+                } else {
+                    gl.release()
+                }
+            }
+            val overlayCanvas = overlayBitmap?.let { Canvas(it) }
+            val layerStateMap = project.trackLayers.associateBy { it.trackType }
+            val videoLayerVisible = layerStateMap[TrackType.VIDEO]?.isVisible != false
+
             val activeMuxer = streamingTarget.muxer
             var videoTrackIndex = -1
             var audioTrackIndex = -1
@@ -394,40 +422,152 @@ object VideoExportEngine {
                 }
 
                 val playheadMs = ((frameIdx.toDouble() / fps.toDouble()) * 1000.0).toLong()
-                val canvas = if (hardwareCanvasSupported) {
+                val framePtsUs = frameIdx * frameDurationUs
+                val activeGl = glesCompositor
+                val glOverlayBmp = overlayBitmap
+                val glOverlayCanvas = overlayCanvas
+
+                if (activeGl != null && glOverlayBmp != null && glOverlayCanvas != null) {
                     try {
-                        openedSurface.lockHardwareCanvas()
-                    } catch (_: Throwable) {
-                        hardwareCanvasSupported = false
-                        openedSurface.lockCanvas(null)
+                        val activeVideoClips = if (videoLayerVisible) {
+                            project.clips.filter {
+                                it.trackType == TrackType.VIDEO &&
+                                    !it.isHidden &&
+                                    it.mediaSource?.isVideo == true &&
+                                    !it.mediaSource.uriString.isNullOrBlank() &&
+                                    playheadMs in it.startMs..it.endMs
+                            }
+                        } else emptyList()
+
+                        var renderedByGl = false
+                        if (activeVideoClips.size == 1) {
+                            val gpuClip = activeVideoClips.first()
+                            val xform = KeyframeInterpolator.evaluate(gpuClip, playheadMs)
+                            val trans = TransitionAndChromaEngine.evaluateTransition(gpuClip, playheadMs)
+                            if (abs(xform.rotationX) <= 0.2f &&
+                                abs(xform.rotationY) <= 0.2f &&
+                                abs(xform.skewX) <= 0.2f &&
+                                abs(xform.skewY) <= 0.2f &&
+                                xform.clipWipe >= 0.99f &&
+                                trans.irisRadiusFrac >= 0.99f &&
+                                xform.blurRadius <= 1.2f
+                            ) {
+                                val activeAdj = project.clips
+                                    .filter {
+                                        it.trackType == TrackType.ADJUSTMENT &&
+                                            !it.isHidden &&
+                                            (layerStateMap[TrackType.ADJUSTMENT]?.isVisible != false) &&
+                                            playheadMs in it.startMs..it.endMs
+                                    }
+                                    .fold(LumetriColorGrade()) { acc, c -> ColorGradingEngine.mergeAdjustmentGrades(acc, c.colorGrade) }
+                                val hasAdj = project.clips.any {
+                                    it.trackType == TrackType.ADJUSTMENT && !it.isHidden && playheadMs in it.startMs..it.endMs
+                                }
+                                val mergedGrade = if (hasAdj) ColorGradingEngine.mergeAdjustmentGrades(gpuClip.colorGrade, activeAdj) else gpuClip.colorGrade
+                                val vig = if (hasAdj) activeAdj.vignette else 0.12f
+
+                                val activeShake = project.clips.firstOrNull {
+                                    it.trackType == TrackType.VFX && !it.isHidden && (layerStateMap[TrackType.VFX]?.isVisible != false) &&
+                                        playheadMs in it.startMs..it.endMs && it.vfxConfig?.effectType == VfxEffectType.CAMERA_SHAKE
+                                }?.vfxConfig
+                                val shakeT = (playheadMs * 0.001f) * (activeShake?.speed ?: 1f)
+                                val shakeDxNorm = if (activeShake != null) {
+                                    (sin(shakeT * 11.3f) * 0.6f + sin(shakeT * 23.7f) * 0.4f) * 0.015f * activeShake.intensity
+                                } else 0f
+                                val shakeDyNorm = if (activeShake != null) {
+                                    (cos(shakeT * 9.7f) * 0.65f + cos(shakeT * 19.1f) * 0.35f) * 0.012f * activeShake.intensity
+                                } else 0f
+                                val shakeRotDeg = if (activeShake != null) {
+                                    (sin(shakeT * 7.9f) * 0.7f + cos(shakeT * 17.3f) * 0.3f) * 1.6f * activeShake.intensity
+                                } else 0f
+
+                                val hasOverlay = frameRenderer.renderNonVideoOverlayFrame(
+                                    canvas = glOverlayCanvas,
+                                    width = width,
+                                    height = height,
+                                    project = project,
+                                    playheadMs = playheadMs,
+                                    mediaProvider = mediaProvider,
+                                    fontCache = fontCache,
+                                    gpuVideoClipId = gpuClip.id,
+                                    includeVignette = false
+                                )
+                                renderedByGl = activeGl.renderFrame(
+                                    clipKey = gpuClip.id,
+                                    uriString = gpuClip.mediaSource!!.uriString!!,
+                                    sourceTimeMs = gpuClip.computeSourcePositionMs(playheadMs),
+                                    posXNorm = xform.posX + trans.offsetXNorm + shakeDxNorm,
+                                    posYNorm = xform.posY + trans.offsetYNorm + shakeDyNorm,
+                                    scale = xform.scale * trans.scaleMult,
+                                    rotationDeg = xform.rotation + trans.rotationDeg + shakeRotDeg,
+                                    alpha = (xform.opacity * trans.alphaMult).coerceIn(0f, 1f),
+                                    anchorX = xform.anchorX,
+                                    anchorY = xform.anchorY,
+                                    mergedGrade = mergedGrade,
+                                    vignetteStrength = vig,
+                                    overlayBitmap = if (hasOverlay) glOverlayBmp else null,
+                                    ptsNs = framePtsUs * 1000L
+                                )
+                            }
+                        }
+
+                        if (!renderedByGl) {
+                            frameRenderer.renderProjectFrame(
+                                canvas = glOverlayCanvas,
+                                width = width,
+                                height = height,
+                                project = project,
+                                playheadMs = playheadMs,
+                                mediaProvider = mediaProvider,
+                                fontCache = fontCache
+                            )
+                            activeGl.renderOverlayOnlyFrame(glOverlayBmp, framePtsUs * 1000L)
+                        }
+                    } catch (oom: OutOfMemoryError) {
+                        mediaProvider.release()
+                        System.gc()
+                        throw ExportStageException(
+                            ExportErrorCategory.OUT_OF_MEMORY,
+                            "ফ্রেম প্রসেসিংয়ে অতিরিক্ত মেমোরি শেষ হয়ে গেছে। কম রেজুলেশন ব্যবহার করুন।",
+                            oom
+                        )
                     }
                 } else {
-                    openedSurface.lockCanvas(null)
+                    val canvas = if (hardwareCanvasSupported) {
+                        try {
+                            openedSurface.lockHardwareCanvas()
+                        } catch (_: Throwable) {
+                            hardwareCanvasSupported = false
+                            openedSurface.lockCanvas(null)
+                        }
+                    } else {
+                        openedSurface.lockCanvas(null)
+                    }
+
+                    try {
+                        frameRenderer.renderProjectFrame(
+                            canvas = canvas,
+                            width = width,
+                            height = height,
+                            project = project,
+                            playheadMs = playheadMs,
+                            mediaProvider = mediaProvider,
+                            fontCache = fontCache
+                        )
+                    } catch (oom: OutOfMemoryError) {
+                        mediaProvider.release()
+                        System.gc()
+                        throw ExportStageException(
+                            ExportErrorCategory.OUT_OF_MEMORY,
+                            "ফ্রেম প্রসেসিংয়ে অতিরিক্ত মেমোরি শেষ হয়ে গেছে। কম রেজুলেশন ব্যবহার করুন।",
+                            oom
+                        )
+                    } finally {
+                        openedSurface.unlockCanvasAndPost(canvas)
+                    }
                 }
 
-                try {
-                    frameRenderer.renderProjectFrame(
-                        canvas = canvas,
-                        width = width,
-                        height = height,
-                        project = project,
-                        playheadMs = playheadMs,
-                        mediaProvider = mediaProvider,
-                        fontCache = fontCache
-                    )
-                } catch (oom: OutOfMemoryError) {
-                    mediaProvider.release()
-                    System.gc()
-                    throw ExportStageException(
-                        ExportErrorCategory.OUT_OF_MEMORY,
-                        "ফ্রেম প্রসেসিংয়ে অতিরিক্ত মেমোরি শেষ হয়ে গেছে। কম রেজুলেশন ব্যবহার করুন।",
-                        oom
-                    )
-                } finally {
-                    openedSurface.unlockCanvasAndPost(canvas)
-                }
-
-                val ptsUs = frameIdx * frameDurationUs
+                val ptsUs = framePtsUs
                 drainVideoEncoder(
                     codec = openedCodec,
                     muxer = activeMuxer,
@@ -507,6 +647,10 @@ object VideoExportEngine {
             )
 
             // Release codecs and stop muxer cleanly before publishing MediaStore entry
+            glesCompositor?.release()
+            glesCompositor = null
+            overlayBitmap?.let { if (!it.isRecycled) runCatching { it.recycle() } }
+            overlayBitmap = null
             mediaProvider.release()
             mediaProvider = null
             audioSession.release()
@@ -570,11 +714,11 @@ object VideoExportEngine {
                 verifiedIntegrity = true
             )
         } catch (ce: CancellationException) {
-            releaseExportResources(mediaProvider, audioSession, inputSurface, videoCodec, streamingTarget, muxerStarted, abortOutput = true, context = context)
+            releaseExportResources(glesCompositor, overlayBitmap, mediaProvider, audioSession, inputSurface, videoCodec, streamingTarget, muxerStarted, abortOutput = true, context = context)
             ExportRecoveryStore.clearRecord(context)
             throw ce
         } catch (t: Throwable) {
-            releaseExportResources(mediaProvider, audioSession, inputSurface, videoCodec, streamingTarget, muxerStarted, abortOutput = true, context = context)
+            releaseExportResources(glesCompositor, overlayBitmap, mediaProvider, audioSession, inputSurface, videoCodec, streamingTarget, muxerStarted, abortOutput = true, context = context)
             val (category, msg) = classifyThrowable(t)
             ExportRecoveryStore.markFailed(context, exportId, category, msg)
             ExportResult(
@@ -690,6 +834,8 @@ object VideoExportEngine {
     }
 
     private fun releaseExportResources(
+        glesCompositor: GlesVideoExportCompositor?,
+        overlayBitmap: Bitmap?,
         mediaProvider: MemorySafeMediaFrameProvider?,
         audioSession: StreamingAudioExportSession?,
         inputSurface: Surface?,
@@ -699,6 +845,8 @@ object VideoExportEngine {
         abortOutput: Boolean,
         context: Context
     ) {
+        runCatching { glesCompositor?.release() }
+        overlayBitmap?.let { if (!it.isRecycled) runCatching { it.recycle() } }
         runCatching { mediaProvider?.release() }
         runCatching { audioSession?.release() }
         runCatching { inputSurface?.release() }
@@ -711,6 +859,38 @@ object VideoExportEngine {
                 streamingTarget.abortAndCleanup(context)
             }
         }
+    }
+
+    private fun canUseGlesVideoPipeline(project: StudioProject): Boolean {
+        val layerVis = project.trackLayers.associate { it.trackType to it.isVisible }
+        if (layerVis[TrackType.VIDEO] == false) return false
+        val videoClips = project.clips.filter {
+            it.trackType == TrackType.VIDEO &&
+                !it.isHidden &&
+                it.mediaSource?.isVideo == true &&
+                !it.mediaSource.uriString.isNullOrBlank()
+        }
+        if (videoClips.isEmpty()) return false
+        val enclosedStyles = setOf(
+            BorderShapeStyle.ROUNDED_CINEMA,
+            BorderShapeStyle.CHAMFERED_OCTAGON,
+            BorderShapeStyle.DIAMOND_FRAME,
+            BorderShapeStyle.HEXAGON_FRAME,
+            BorderShapeStyle.CIRCLE_PORTRAIT
+        )
+        for (c in videoClips) {
+            if (c.maskConfig.shape != MaskShape.NONE) return false
+            if (c.borderConfig.style in enclosedStyles) return false
+            if (c.blendMode != BlendModeOption.NORMAL) return false
+            if (c.colorGrade.blurRadius > 1.2f || c.animationProfile.blurRadius > 1.2f) return false
+            if (abs(c.animationProfile.perspective) > 0.2f || abs(c.animationProfile.skewX) > 0.2f || abs(c.animationProfile.skewY) > 0.2f) return false
+            if (c.transitionIn == TransitionType.IRIS_WIPE || c.transitionOut == TransitionType.IRIS_WIPE) return false
+        }
+        val sorted = videoClips.sortedBy { it.startMs }
+        for (i in 0 until sorted.lastIndex) {
+            if (sorted[i + 1].startMs < sorted[i].endMs - 40L) return false
+        }
+        return true
     }
 
     private fun classifyThrowable(t: Throwable): Pair<ExportErrorCategory, String> {
@@ -760,23 +940,35 @@ object VideoExportEngine {
         if (config.mode == ExportMode.HIGH_QUALITY) return false
         val layerVis = project.trackLayers.associate { it.trackType to it.isVisible }
         val visibleClips = project.clips.filter { !it.isHidden && (layerVis[it.trackType] != false) }
-        if (visibleClips.size != 1) return false
-        val sole = visibleClips.first()
-        val src = sole.mediaSource ?: return false
-        if (sole.trackType != TrackType.VIDEO || !src.isVideo || src.uriString.isNullOrBlank()) return false
-        if (sole.startMs > 120L) return false
-        if (kotlin.math.abs(sole.playbackSpeed - 1.0f) > 0.02f) return false
-        if (sole.opacity < 0.99f || kotlin.math.abs(sole.scale - 1.0f) > 0.02f) return false
-        if (kotlin.math.abs(sole.posX) > 0.01f || kotlin.math.abs(sole.posY) > 0.01f || kotlin.math.abs(sole.rotation) > 0.5f) return false
-        if (sole.vfxConfig != null && sole.vfxConfig.effectType != com.example.domain.model.VfxEffectType.NONE) return false
-        if (sole.transitionIn != com.example.domain.model.TransitionType.NONE || sole.transitionOut != com.example.domain.model.TransitionType.NONE) return false
-        if (sole.borderConfig.style != com.example.domain.model.BorderShapeStyle.NONE) return false
-        if (sole.maskConfig.shape != com.example.domain.model.MaskShape.NONE) return false
-        if (sole.blendMode != com.example.domain.model.BlendModeOption.NORMAL) return false
-        if (sole.colorGrade.chromaKeyEnabled || sole.colorGrade.brightness != 0f || sole.colorGrade.contrast != 1f || sole.colorGrade.saturation != 1f || sole.colorGrade.temperature != 0f || sole.colorGrade.glow > 0.01f || sole.colorGrade.blurRadius > 0.01f) return false
-        if (sole.speedRamp.points.any { kotlin.math.abs(it.speed - 1.0f) > 0.02f }) return false
-        if (sole.audioConfig.isMuted || kotlin.math.abs(sole.audioConfig.volume - 1.0f) > 0.05f || kotlin.math.abs(project.masterVolume - 1.0f) > 0.05f) return false
-        if (sole.lockedSfxId != null || sole.keyframes.isNotEmpty()) return false
+        if (visibleClips.isEmpty()) return false
+        if (abs(project.masterVolume - 1.0f) > 0.05f) return false
+        if (visibleClips.any { it.trackType != TrackType.VIDEO }) return false
+
+        val sorted = visibleClips.sortedBy { it.startMs }
+        if (sorted.first().startMs > 120L) return false
+
+        for (i in sorted.indices) {
+            val clip = sorted[i]
+            val src = clip.mediaSource ?: return false
+            if (!src.isVideo || src.uriString.isNullOrBlank()) return false
+            if (abs(clip.playbackSpeed - 1.0f) > 0.02f) return false
+            if (clip.opacity < 0.99f || abs(clip.scale - 1.0f) > 0.02f) return false
+            if (abs(clip.posX) > 0.01f || abs(clip.posY) > 0.01f || abs(clip.rotation) > 0.5f) return false
+            if (clip.vfxConfig != null && clip.vfxConfig.effectType != VfxEffectType.NONE) return false
+            if (clip.transitionIn != TransitionType.NONE || clip.transitionOut != TransitionType.NONE) return false
+            if (clip.borderConfig.style != BorderShapeStyle.NONE) return false
+            if (clip.maskConfig.shape != MaskShape.NONE) return false
+            if (clip.blendMode != BlendModeOption.NORMAL) return false
+            if (clip.colorGrade.chromaKeyEnabled || clip.colorGrade.brightness != 0f || clip.colorGrade.contrast != 1f || clip.colorGrade.saturation != 1f || clip.colorGrade.temperature != 0f || clip.colorGrade.glow > 0.01f || clip.colorGrade.blurRadius > 0.01f) return false
+            if (clip.speedRamp.points.any { abs(it.speed - 1.0f) > 0.02f }) return false
+            if (clip.audioConfig.isMuted || abs(clip.audioConfig.volume - 1.0f) > 0.05f) return false
+            if (clip.lockedSfxId != null || clip.keyframes.isNotEmpty()) return false
+            if (i > 0) {
+                val prev = sorted[i - 1]
+                val gapMs = clip.startMs - prev.endMs
+                if (gapMs < -40L || gapMs > 150L) return false
+            }
+        }
         return true
     }
 
@@ -792,43 +984,83 @@ object VideoExportEngine {
         pauseCheck: () -> Boolean,
         onSnapshot: (ExportProgressSnapshot) -> Unit
     ): ExportResult? {
-        val sole = project.clips.firstOrNull { !it.isHidden } ?: return null
-        val uriStr = sole.mediaSource?.uriString ?: return null
-        val extractor = android.media.MediaExtractor()
+        val layerVis = project.trackLayers.associate { it.trackType to it.isVisible }
+        val segments = project.clips
+            .filter { !it.isHidden && (layerVis[it.trackType] != false) && it.trackType == TrackType.VIDEO }
+            .sortedBy { it.startMs }
+        if (segments.isEmpty()) return null
+
+        var activeExtractor: MediaExtractor? = null
         var target: StreamingExportTarget? = null
         var muxerStarted = false
         var pausedMs = 0L
 
         return try {
-            if (!MediaProbeHelper.setExtractorDataSource(context, extractor, uriStr)) {
-                extractor.release()
-                return null
-            }
-            var srcVideoIdx = -1
-            var srcAudioIdx = -1
-            var srcVideoFmt: MediaFormat? = null
-            var srcAudioFmt: MediaFormat? = null
-            for (i in 0 until extractor.trackCount) {
-                val fmt = extractor.getTrackFormat(i)
-                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
-                if (srcVideoIdx < 0 && mime.startsWith("video/")) {
-                    srcVideoIdx = i
-                    srcVideoFmt = fmt
-                } else if (srcAudioIdx < 0 && mime.startsWith("audio/")) {
-                    srcAudioIdx = i
-                    srcAudioFmt = fmt
+            // Probe all segments first to confirm identical codec/dimensions before opening muxer
+            data class SegmentTrackSpec(
+                val clip: TimelineClip,
+                val uri: String,
+                val videoIdx: Int,
+                val audioIdx: Int,
+                val videoMime: String,
+                val width: Int,
+                val height: Int,
+                val rotation: Int,
+                val audioMime: String?,
+                val audioRate: Int,
+                val audioCh: Int,
+                val videoFmt: MediaFormat,
+                val audioFmt: MediaFormat?
+            )
+            val specs = mutableListOf<SegmentTrackSpec>()
+            for (seg in segments) {
+                val uriStr = seg.mediaSource?.uriString ?: return null
+                val ext = MediaExtractor()
+                if (!MediaProbeHelper.setExtractorDataSource(context, ext, uriStr)) {
+                    ext.release()
+                    return null
                 }
-            }
-            if (srcVideoIdx < 0 || srcVideoFmt == null) {
-                extractor.release()
-                return null
+                var vIdx = -1; var aIdx = -1
+                var vFmt: MediaFormat? = null; var aFmt: MediaFormat? = null
+                for (i in 0 until ext.trackCount) {
+                    val f = ext.getTrackFormat(i)
+                    val m = f.getString(MediaFormat.KEY_MIME) ?: continue
+                    if (vIdx < 0 && m.startsWith("video/")) { vIdx = i; vFmt = f }
+                    else if (aIdx < 0 && m.startsWith("audio/")) { aIdx = i; aFmt = f }
+                }
+                val resolvedVFmt = vFmt
+                if (vIdx < 0 || resolvedVFmt == null) {
+                    ext.release()
+                    return null
+                }
+                val vMime = resolvedVFmt.getString(MediaFormat.KEY_MIME).orEmpty()
+                val w = if (resolvedVFmt.containsKey(MediaFormat.KEY_WIDTH)) resolvedVFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+                val h = if (resolvedVFmt.containsKey(MediaFormat.KEY_HEIGHT)) resolvedVFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+                val rot = if (resolvedVFmt.containsKey(MediaFormat.KEY_ROTATION)) resolvedVFmt.getInteger(MediaFormat.KEY_ROTATION) else 0
+                if (w <= 0 || h <= 0) {
+                    ext.release()
+                    return null
+                }
+                val aMime = aFmt?.getString(MediaFormat.KEY_MIME)
+                val aRate = if (aFmt != null && aFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) aFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
+                val aCh = if (aFmt != null && aFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) aFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
+                specs += SegmentTrackSpec(seg, uriStr, vIdx, aIdx, vMime, w, h, rot, aMime, aRate, aCh, resolvedVFmt, aFmt)
+                ext.release()
             }
 
-            // Require matching aspect/resolution compatibility for direct remux; otherwise let full renderer handle it
-            val srcW = if (srcVideoFmt.containsKey(MediaFormat.KEY_WIDTH)) srcVideoFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
-            val srcH = if (srcVideoFmt.containsKey(MediaFormat.KEY_HEIGHT)) srcVideoFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
-            if (srcW <= 0 || srcH <= 0) {
-                extractor.release()
+            val firstSpec = specs.first()
+            if (specs.any {
+                    it.videoMime != firstSpec.videoMime ||
+                        it.width != firstSpec.width ||
+                        it.height != firstSpec.height ||
+                        it.rotation != firstSpec.rotation ||
+                        (it.audioIdx >= 0) != (firstSpec.audioIdx >= 0) ||
+                        it.audioMime != firstSpec.audioMime ||
+                        it.audioRate != firstSpec.audioRate ||
+                        it.audioCh != firstSpec.audioCh
+                }
+            ) {
+                // Segments use heterogeneous streams/dimensions -> gracefully hand off to GPU transcoder
                 return null
             }
 
@@ -837,111 +1069,135 @@ object VideoExportEngine {
             target = ExportStorageManager.openStreamingTarget(context, fileName)
             val muxer = target.muxer
 
-            val outVideoIdx = muxer.addTrack(srcVideoFmt)
-            val outAudioIdx = if (srcAudioIdx >= 0 && srcAudioFmt != null) muxer.addTrack(srcAudioFmt) else -1
-            if (srcVideoFmt.containsKey(MediaFormat.KEY_ROTATION)) {
-                runCatching { muxer.setOrientationHint(srcVideoFmt.getInteger(MediaFormat.KEY_ROTATION)) }
+            val outVideoIdx = muxer.addTrack(firstSpec.videoFmt)
+            val outAudioIdx = if (firstSpec.audioIdx >= 0 && firstSpec.audioFmt != null) muxer.addTrack(firstSpec.audioFmt) else -1
+            if (firstSpec.rotation != 0) {
+                runCatching { muxer.setOrientationHint(firstSpec.rotation) }
             }
-
-            extractor.selectTrack(srcVideoIdx)
-            if (srcAudioIdx >= 0) extractor.selectTrack(srcAudioIdx)
-
-            val trimStartUs = sole.trimStartMs.coerceAtLeast(0L) * 1000L
-            val trimEndUs = (sole.trimStartMs + sole.durationMs).coerceAtLeast(sole.trimStartMs + 1_000L) * 1000L
-            if (trimStartUs > 0L) {
-                extractor.seekTo(trimStartUs, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
-            }
-
             muxer.start()
             muxerStarted = true
 
             val buffer = java.nio.ByteBuffer.allocateDirect(1024 * 1024)
             val info = MediaCodec.BufferInfo()
-            var basePtsUs = -1L
-            var lastVideoPtsUs = -1L
+            var segmentOffsetUs = 0L
             var lastAudioPtsUs = -1L
             var packetCount = 0
-            val totalDurUs = (trimEndUs - trimStartUs).coerceAtLeast(1_000_000L)
+            val totalTimelineDurUs = segments.sumOf { it.durationMs }.coerceAtLeast(1_000L) * 1000L
+            var cumulativeTimelineDurUs = 0L
 
-            while (true) {
-                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+            for (spec in specs) {
+                val extractor = MediaExtractor()
+                activeExtractor = extractor
+                if (!MediaProbeHelper.setExtractorDataSource(context, extractor, spec.uri)) {
+                    extractor.release()
+                    activeExtractor = null
+                    return null
+                }
+                extractor.selectTrack(spec.videoIdx)
+                if (spec.audioIdx >= 0) extractor.selectTrack(spec.audioIdx)
 
-                if (pauseCheck()) {
-                    val pStart = SystemClock.elapsedRealtime()
-                    while (pauseCheck()) {
-                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
-                        delay(150L)
-                    }
-                    pausedMs += (SystemClock.elapsedRealtime() - pStart)
+                val trimStartUs = spec.clip.trimStartMs.coerceAtLeast(0L) * 1000L
+                val trimEndUs = (spec.clip.trimStartMs + spec.clip.durationMs).coerceAtLeast(spec.clip.trimStartMs + 500L) * 1000L
+                if (trimStartUs > 0L) {
+                    extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
                 }
 
-                val trackIdx = extractor.sampleTrackIndex
-                if (trackIdx < 0) break
-                val sampleSize = extractor.readSampleData(buffer, 0)
-                if (sampleSize < 0) break
+                var segAnchorUs = -1L
+                var segMaxVideoPtsUs = segmentOffsetUs
+                var segMaxAudioPtsUs = segmentOffsetUs
+                var sawInitialSync = (trimStartUs == 0L)
 
-                val samplePtsUs = extractor.sampleTime
-                if (samplePtsUs > trimEndUs + 80_000L && trackIdx == srcVideoIdx) {
-                    break
-                }
-                if (samplePtsUs >= trimStartUs - 40_000L) {
-                    if (basePtsUs < 0L) basePtsUs = samplePtsUs
-                    val normPtsUs = (samplePtsUs - basePtsUs).coerceAtLeast(0L)
-                    val isVideo = (trackIdx == srcVideoIdx)
-                    val outTrack = if (isVideo) outVideoIdx else outAudioIdx
-                    if (outTrack >= 0) {
-                        val safePts = if (isVideo) {
-                            val p = if (normPtsUs <= lastVideoPtsUs) lastVideoPtsUs + 1000L else normPtsUs
-                            lastVideoPtsUs = p
-                            p
-                        } else {
-                            val p = if (normPtsUs <= lastAudioPtsUs) lastAudioPtsUs + 1000L else normPtsUs
-                            lastAudioPtsUs = p
-                            p
+                while (true) {
+                    kotlinx.coroutines.currentCoroutineContext().ensureActive()
+
+                    if (pauseCheck()) {
+                        val pStart = SystemClock.elapsedRealtime()
+                        while (pauseCheck()) {
+                            kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                            delay(150L)
                         }
-                        info.offset = 0
-                        info.size = sampleSize
-                        info.presentationTimeUs = safePts
-                        info.flags = extractor.sampleFlags
-                        buffer.position(0)
-                        buffer.limit(sampleSize)
-                        muxer.writeSampleData(outTrack, buffer, info)
+                        pausedMs += (SystemClock.elapsedRealtime() - pStart)
                     }
 
-                    if (packetCount % 180 == 0) {
-                        val frac = ((samplePtsUs - trimStartUs).toFloat() / totalDurUs.toFloat()).coerceIn(0.02f, 0.98f)
-                        val elapsed = (SystemClock.elapsedRealtime() - startWallMs - pausedMs).coerceAtLeast(1L)
-                        val eta = if (frac > 0.04f) ((elapsed / frac) * (1f - frac)).toLong().coerceAtLeast(0L) else 0L
-                        val mem = memManager.evaluateProfile(thermalMonitor.pollCurrentLevel())
-                        onSnapshot(
-                            ExportProgressSnapshot(
-                                exportId = exportId,
-                                progress = 0.03f + 0.95f * frac,
-                                statusText = "ফাস্ট রিমাক্স স্ট্রিমিং (${(frac * 100).toInt()}%)...",
-                                elapsedMs = elapsed,
-                                estimatedRemainingMs = eta,
-                                resolutionLabel = "${srcW}x${srcH}",
-                                fps = effectiveConfig.fps.fps,
-                                codecLabel = "FAST COPY",
-                                encoderInfo = "Zero-Reencode Direct Passthrough",
-                                isHardwareEncoder = true,
-                                outputBytesWritten = target.currentWrittenBytes(),
-                                estimatedTotalBytes = estimatedTotalBytes,
-                                currentFrame = packetCount,
-                                totalFrames = packetCount.coerceAtLeast(1),
-                                isPaused = false,
-                                thermalLevel = thermalMonitor.pollCurrentLevel(),
-                                memoryTier = mem.tier,
-                                availableRamMb = mem.availableSystemRamMb
-                            )
-                        )
+                    val trackIdx = extractor.sampleTrackIndex
+                    if (trackIdx < 0) break
+                    val sampleSize = extractor.readSampleData(buffer, 0)
+                    if (sampleSize < 0) break
+
+                    val samplePtsUs = extractor.sampleTime
+                    val isVideo = (trackIdx == spec.videoIdx)
+                    if (isVideo && samplePtsUs > trimEndUs + 80_000L) {
+                        break
                     }
-                    packetCount++
+                    val flags = extractor.sampleFlags
+                    if (!sawInitialSync && isVideo && (flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
+                        sawInitialSync = true
+                    }
+
+                    if (sawInitialSync && (samplePtsUs >= trimStartUs - 40_000L || segAnchorUs < 0L)) {
+                        if (segAnchorUs < 0L) segAnchorUs = samplePtsUs
+                        // Preserve relative B-frame PTS order within segment without clamping backward PTS deltas
+                        val relPtsUs = (samplePtsUs - segAnchorUs).coerceAtLeast(0L)
+                        val rawOutPtsUs = segmentOffsetUs + relPtsUs
+                        val outTrack = if (isVideo) outVideoIdx else outAudioIdx
+                        if (outTrack >= 0) {
+                            val safePts = if (isVideo) {
+                                if (rawOutPtsUs > segMaxVideoPtsUs) segMaxVideoPtsUs = rawOutPtsUs
+                                rawOutPtsUs
+                            } else {
+                                val monoAudio = if (rawOutPtsUs <= lastAudioPtsUs) lastAudioPtsUs + 1000L else rawOutPtsUs
+                                lastAudioPtsUs = monoAudio
+                                if (monoAudio > segMaxAudioPtsUs) segMaxAudioPtsUs = monoAudio
+                                monoAudio
+                            }
+                            info.offset = 0
+                            info.size = sampleSize
+                            info.presentationTimeUs = safePts
+                            info.flags = flags
+                            buffer.position(0)
+                            buffer.limit(sampleSize)
+                            muxer.writeSampleData(outTrack, buffer, info)
+                        }
+
+                        if (packetCount % 180 == 0) {
+                            val segElapsedUs = (samplePtsUs - trimStartUs).coerceAtLeast(0L)
+                            val frac = ((cumulativeTimelineDurUs + segElapsedUs).toFloat() / totalTimelineDurUs.toFloat()).coerceIn(0.02f, 0.98f)
+                            val elapsed = (SystemClock.elapsedRealtime() - startWallMs - pausedMs).coerceAtLeast(1L)
+                            val eta = if (frac > 0.04f) ((elapsed / frac) * (1f - frac)).toLong().coerceAtLeast(0L) else 0L
+                            val mem = memManager.evaluateProfile(thermalMonitor.pollCurrentLevel())
+                            onSnapshot(
+                                ExportProgressSnapshot(
+                                    exportId = exportId,
+                                    progress = 0.03f + 0.95f * frac,
+                                    statusText = "ফাস্ট রিমাক্স স্ট্রিমিং (${(frac * 100).toInt()}%)...",
+                                    elapsedMs = elapsed,
+                                    estimatedRemainingMs = eta,
+                                    resolutionLabel = "${firstSpec.width}x${firstSpec.height}",
+                                    fps = effectiveConfig.fps.fps,
+                                    codecLabel = "FAST COPY",
+                                    encoderInfo = "Zero-Reencode Direct Passthrough",
+                                    isHardwareEncoder = true,
+                                    outputBytesWritten = target.currentWrittenBytes(),
+                                    estimatedTotalBytes = estimatedTotalBytes,
+                                    currentFrame = packetCount,
+                                    totalFrames = packetCount.coerceAtLeast(1),
+                                    isPaused = false,
+                                    thermalLevel = thermalMonitor.pollCurrentLevel(),
+                                    memoryTier = mem.tier,
+                                    availableRamMb = mem.availableSystemRamMb
+                                )
+                            )
+                        }
+                        packetCount++
+                    }
+                    extractor.advance()
                 }
-                extractor.advance()
+                extractor.release()
+                activeExtractor = null
+                cumulativeTimelineDurUs += spec.clip.durationMs * 1000L
+                segmentOffsetUs = maxOf(segMaxVideoPtsUs, segMaxAudioPtsUs) + 33_333L
             }
 
-            extractor.release()
             runCatching { muxer.stop() }.getOrElse { return null }
             runCatching { muxer.release() }
 
@@ -961,7 +1217,7 @@ object VideoExportEngine {
                     statusText = "ফাস্ট এক্সপোর্ট সম্পন্ন!",
                     elapsedMs = totalElapsed,
                     estimatedRemainingMs = 0L,
-                    resolutionLabel = "${srcW}x${srcH}",
+                    resolutionLabel = "${firstSpec.width}x${firstSpec.height}",
                     fps = effectiveConfig.fps.fps,
                     codecLabel = "FAST COPY",
                     encoderInfo = "Zero-Reencode Direct Passthrough",
@@ -987,7 +1243,7 @@ object VideoExportEngine {
                 verifiedIntegrity = true
             )
         } catch (ce: CancellationException) {
-            runCatching { extractor.release() }
+            runCatching { activeExtractor?.release() }
             if (target != null) {
                 if (muxerStarted) runCatching { target.muxer.stop() }
                 runCatching { target.muxer.release() }
@@ -995,7 +1251,7 @@ object VideoExportEngine {
             }
             throw ce
         } catch (_: Throwable) {
-            runCatching { extractor.release() }
+            runCatching { activeExtractor?.release() }
             if (target != null) {
                 if (muxerStarted) runCatching { target.muxer.stop() }
                 runCatching { target.muxer.release() }

@@ -200,6 +200,58 @@ object WorldCartographyData {
         return r - 180f
     }
 
+    /**
+     * Converts screen-space drag pan (dx, dy in px) into updated (lat, lon) camera center,
+     * accurately accounting for map rotation, 2D tilt compression, and 3D globe spherical foreshortening.
+     */
+    fun applyCameraPanDelta(
+        centerLat: Float,
+        centerLon: Float,
+        panX: Float,
+        panY: Float,
+        zoom: Float,
+        rotationDeg: Float,
+        tiltDeg: Float,
+        mode: MapProjectionMode,
+        viewportW: Float,
+        viewportH: Float
+    ): MapLatLon {
+        var ux = panX
+        var uy = panY
+        if (abs(rotationDeg) > 0.05f) {
+            val rad = Math.toRadians((-rotationDeg).toDouble())
+            val cr = cos(rad).toFloat()
+            val sr = sin(rad).toFloat()
+            ux = panX * cr - panY * sr
+            uy = panX * sr + panY * cr
+        }
+        val minDim = minOf(viewportW, viewportH).coerceAtLeast(1f)
+        val safeZoom = zoom.coerceIn(0.6f, 18f)
+        return when (mode) {
+            MapProjectionMode.WORLD_2D -> {
+                val scale = (minDim / 155f) * safeZoom
+                val tiltVert = (1f - (tiltDeg.coerceIn(0f, 65f) / 140f)).coerceAtLeast(0.35f)
+                val dLon = -ux / scale.coerceAtLeast(0.01f)
+                val dLat = uy / (scale * tiltVert).coerceAtLeast(0.01f)
+                MapLatLon(
+                    lat = (centerLat + dLat).coerceIn(-82f, 82f),
+                    lon = normalizeLon(centerLon + dLon)
+                )
+            }
+            MapProjectionMode.GLOBE_3D -> {
+                val radiusPx = minDim * 0.38f * (0.72f + (safeZoom - 1f) * 0.42f).coerceIn(0.65f, 5.2f)
+                val radPerPx = 1f / radiusPx.coerceAtLeast(1f)
+                val cosLat = cos(Math.toRadians(centerLat.toDouble())).toFloat().coerceAtLeast(0.25f)
+                val dLat = Math.toDegrees((uy * radPerPx).toDouble()).toFloat()
+                val dLon = -Math.toDegrees(((ux * radPerPx) / cosLat).toDouble()).toFloat()
+                MapLatLon(
+                    lat = (centerLat + dLat).coerceIn(-82f, 82f),
+                    lon = normalizeLon(centerLon + dLon)
+                )
+            }
+        }
+    }
+
     fun projectLatLon(
         lat: Float,
         lon: Float,

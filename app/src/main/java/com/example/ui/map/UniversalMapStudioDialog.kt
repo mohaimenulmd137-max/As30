@@ -8,6 +8,7 @@ import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
+import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
@@ -177,7 +178,7 @@ fun UniversalMapStudioDialog(
     var selectedRouteId by remember { mutableStateOf(draft.routes.firstOrNull()?.id) }
 
     var scrubFrac by remember { mutableFloatStateOf(0.5f) }
-    var isPlaying by remember { mutableStateOf(true) }
+    var isPlaying by remember { mutableStateOf(false) }
 
     // Manual camera preview overrides when user pans/zooms or adjusts sliders
     var manualCameraActive by remember { mutableStateOf(false) }
@@ -260,96 +261,114 @@ fun UniversalMapStudioDialog(
             shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.2.dp, CyanPlayhead.copy(alpha = 0.65f))
         ) {
-            Column(modifier = Modifier.fillMaxSize()) {
-                // 1. TOP STUDIO HEADER (Title, Undo, Redo, 2D/3D Switch, Close)
-                Row(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .background(StudioSurfaceElevated)
-                        .padding(horizontal = 10.dp, vertical = 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.SpaceBetween
-                ) {
-                    Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
-                        Icon(Icons.Default.Public, null, tint = CyanPlayhead, modifier = Modifier.size(20.dp))
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(
-                            text = if (isBangla) "ইউনিভার্সাল ম্যাপ স্টুডিও" else "Map Animation Studio",
-                            style = MaterialTheme.typography.titleSmall,
-                            color = AmberDocumentary,
-                            fontWeight = FontWeight.ExtraBold,
-                            maxLines = 1,
-                            overflow = TextOverflow.Ellipsis
-                        )
-                    }
-                    Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
-                        IconButton(
-                            onClick = { performUndo() },
-                            enabled = undoStack.isNotEmpty(),
-                            modifier = Modifier.size(32.dp).testTag("map_studio_undo")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (undoStack.isNotEmpty()) TextPrimary else TextMuted, modifier = Modifier.size(18.dp))
-                        }
-                        IconButton(
-                            onClick = { performRedo() },
-                            enabled = redoStack.isNotEmpty(),
-                            modifier = Modifier.size(32.dp).testTag("map_studio_redo")
-                        ) {
-                            Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (redoStack.isNotEmpty()) TextPrimary else TextMuted, modifier = Modifier.size(18.dp))
-                        }
-                        Surface(
-                            onClick = {
-                                val nextMode = if (draft.projectionMode == MapProjectionMode.WORLD_2D) MapProjectionMode.GLOBE_3D else MapProjectionMode.WORLD_2D
-                                commitDraft(draft.copy(projectionMode = nextMode))
-                            },
-                            color = Color(0xFF10283A),
-                            shape = RoundedCornerShape(8.dp),
-                            border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.7f)),
-                            modifier = Modifier.testTag("map_studio_3d_toggle")
-                        ) {
+            BoxWithConstraints(modifier = Modifier.fillMaxSize()) {
+                val viewportHeight = when {
+                    maxHeight < 420.dp -> (maxHeight * 0.24f).coerceIn(84.dp, 128.dp)
+                    maxHeight < 560.dp -> 165.dp
+                    else -> 225.dp
+                }
+                Column(modifier = Modifier.fillMaxSize()) {
+                    // 1. TOP STUDIO HEADER (Title, Undo, Redo, 2D/3D Switch, Close)
+                    Row(
+                        modifier = Modifier
+                            .fillMaxWidth()
+                            .background(StudioSurfaceElevated)
+                            .padding(horizontal = 10.dp, vertical = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.SpaceBetween
+                    ) {
+                        Row(verticalAlignment = Alignment.CenterVertically, modifier = Modifier.weight(1f)) {
+                            Icon(Icons.Default.Public, null, tint = CyanPlayhead, modifier = Modifier.size(20.dp))
+                            Spacer(modifier = Modifier.width(6.dp))
                             Text(
-                                text = if (draft.projectionMode == MapProjectionMode.GLOBE_3D) "3D গ্লোব" else "2D ম্যাপ",
-                                fontSize = 10.sp,
-                                color = CyanPlayhead,
-                                fontWeight = FontWeight.Bold,
-                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                text = if (isBangla) "ইউনিভার্সাল ম্যাপ স্টুডিও" else "Map Animation Studio",
+                                style = MaterialTheme.typography.titleSmall,
+                                color = AmberDocumentary,
+                                fontWeight = FontWeight.ExtraBold,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
                             )
                         }
-                        IconButton(
-                            onClick = { if (!isExporting) onDismiss() },
-                            modifier = Modifier.size(32.dp)
-                        ) {
-                            Icon(Icons.Default.Close, "Close", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                        Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(2.dp)) {
+                            IconButton(
+                                onClick = { performUndo() },
+                                enabled = undoStack.isNotEmpty(),
+                                modifier = Modifier.size(32.dp).testTag("map_studio_undo")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Undo, "Undo", tint = if (undoStack.isNotEmpty()) TextPrimary else TextMuted, modifier = Modifier.size(18.dp))
+                            }
+                            IconButton(
+                                onClick = { performRedo() },
+                                enabled = redoStack.isNotEmpty(),
+                                modifier = Modifier.size(32.dp).testTag("map_studio_redo")
+                            ) {
+                                Icon(Icons.AutoMirrored.Filled.Redo, "Redo", tint = if (redoStack.isNotEmpty()) TextPrimary else TextMuted, modifier = Modifier.size(18.dp))
+                            }
+                            Surface(
+                                onClick = {
+                                    val nextMode = if (draft.projectionMode == MapProjectionMode.WORLD_2D) MapProjectionMode.GLOBE_3D else MapProjectionMode.WORLD_2D
+                                    commitDraft(draft.copy(projectionMode = nextMode))
+                                },
+                                color = Color(0xFF10283A),
+                                shape = RoundedCornerShape(8.dp),
+                                border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.7f)),
+                                modifier = Modifier.testTag("map_studio_3d_toggle")
+                            ) {
+                                Text(
+                                    text = if (draft.projectionMode == MapProjectionMode.GLOBE_3D) "3D গ্লোব" else "2D ম্যাপ",
+                                    fontSize = 10.sp,
+                                    color = CyanPlayhead,
+                                    fontWeight = FontWeight.Bold,
+                                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                                )
+                            }
+                            IconButton(
+                                onClick = { if (!isExporting) onDismiss() },
+                                modifier = Modifier.size(32.dp)
+                            ) {
+                                Icon(Icons.Default.Close, "Close", tint = TextPrimary, modifier = Modifier.size(18.dp))
+                            }
                         }
                     }
-                }
 
-                // 2. INTERACTIVE LIVE 2D / 3D MAP VIEWPORT
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(225.dp)
-                        .background(Color(0xFF04070D))
-                        .testTag("universal_map_viewport")
-                ) {
-                    val renderMs = (scrubFrac * renderConfig.durationMs.coerceAtLeast(1000L)).toLong()
-                    Canvas(
+                    // 2. INTERACTIVE LIVE 2D / 3D MAP VIEWPORT
+                    Box(
                         modifier = Modifier
-                            .fillMaxSize()
-                            .pointerInput(Unit) {
-                                detectTransformGestures { _, pan, zoom, rotation ->
-                                    if (latestTouchMode == MapTouchMode.CAMERA) {
-                                        isPlaying = false
-                                        manualCameraActive = true
-                                        val nextZoom = (latestLiveZoom * zoom).coerceIn(0.8f, 12f)
-                                        val degPerPx = 155f / (minOf(size.width, size.height).coerceAtLeast(1) * nextZoom)
-                                        liveLat = (latestLiveLat + pan.y * degPerPx).coerceIn(-82f, 82f)
-                                        liveLon = WorldCartographyData.normalizeLon(latestLiveLon - pan.x * degPerPx)
-                                        liveZoom = nextZoom
-                                        liveRot = (latestLiveRot + rotation).coerceIn(-180f, 180f)
+                            .fillMaxWidth()
+                            .height(viewportHeight)
+                            .background(Color(0xFF04070D))
+                            .testTag("universal_map_viewport")
+                    ) {
+                        val renderMs = (scrubFrac * renderConfig.durationMs.coerceAtLeast(1000L)).toLong()
+                        Canvas(
+                            modifier = Modifier
+                                .fillMaxSize()
+                                .pointerInput(Unit) {
+                                    detectTransformGestures { _, pan, zoom, rotation ->
+                                        if (latestTouchMode == MapTouchMode.CAMERA) {
+                                            isPlaying = false
+                                            manualCameraActive = true
+                                            val nextZoom = (latestLiveZoom * zoom).coerceIn(0.8f, 12f)
+                                            val nextRot = (latestLiveRot + rotation).coerceIn(-180f, 180f)
+                                            val nextCenter = WorldCartographyData.applyCameraPanDelta(
+                                                centerLat = latestLiveLat,
+                                                centerLon = latestLiveLon,
+                                                panX = pan.x,
+                                                panY = pan.y,
+                                                zoom = nextZoom,
+                                                rotationDeg = nextRot,
+                                                tiltDeg = latestLiveTilt,
+                                                mode = latestDraft.projectionMode,
+                                                viewportW = size.width.toFloat(),
+                                                viewportH = size.height.toFloat()
+                                            )
+                                            liveLat = nextCenter.lat
+                                            liveLon = nextCenter.lon
+                                            liveZoom = nextZoom
+                                            liveRot = nextRot
+                                        }
                                     }
                                 }
-                            }
                             .pointerInput(Unit) {
                                 detectTapGestures { offset ->
                                     val mode = latestTouchMode
@@ -754,6 +773,7 @@ fun UniversalMapStudioDialog(
                         )
                     }
                 }
+            }
             }
         }
     }
