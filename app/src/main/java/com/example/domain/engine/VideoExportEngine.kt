@@ -68,13 +68,13 @@ object VideoExportEngine {
         fpsOption: ExportFps = ExportFps.FPS30,
         onProgress: (Float, String) -> Unit
     ): ExportResult {
-        val dur = mapConfig.durationMs.coerceIn(2_000L, 60_000L)
+        val dur = mapConfig.durationMs.coerceIn(2_000L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
         val mapClip = TimelineClip(
             trackType = TrackType.GRAPHICS,
             title = mapConfig.title.ifBlank { "Map Animation" },
             startMs = 0L,
             durationMs = dur,
-            sourceDurationMs = dur,
+            sourceDurationMs = 0L,
             mapConfig = mapConfig
         )
         val soloProject = StudioProject(
@@ -207,7 +207,26 @@ object VideoExportEngine {
                 )
             )
 
-            // 2. Open zero-copy streaming destination in Gallery / MediaStore
+            // 2. Fast Zero-Reencode Direct Passthrough / Remux when eligible (1-2h / 5-6GB videos finish in seconds/minutes)
+            if (isPassthroughEligible(project, effectiveConfig)) {
+                val fastResult = tryFastDirectRemux(
+                    context = context,
+                    exportId = exportId,
+                    project = project,
+                    effectiveConfig = effectiveConfig,
+                    estimatedTotalBytes = estimatedTotalBytes,
+                    startWallMs = startWallMs,
+                    memManager = memManager,
+                    thermalMonitor = thermalMonitor,
+                    pauseCheck = pauseCheck,
+                    onSnapshot = onSnapshot
+                )
+                if (fastResult != null) {
+                    return@withContext fastResult
+                }
+            }
+
+            // 3. Open zero-copy streaming destination in Gallery / MediaStore
             val safeName = project.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "ChitraFlow_Video" }
             val fileName = "${safeName}_${effectiveConfig.resolution.label}_${System.currentTimeMillis()}.mp4"
             streamingTarget = try {
@@ -218,7 +237,7 @@ object VideoExportEngine {
                 throw ExportStageException(ExportErrorCategory.FILE_ACCESS_DENIED, t.message ?: "আউটপুট ফাইল খোলা যায়নি", t)
             }
 
-            // 3. Save active recovery record
+            // 4. Save active recovery record
             ExportRecoveryStore.saveRecord(
                 context,
                 ExportRecoveryRecord(
@@ -240,7 +259,7 @@ object VideoExportEngine {
                 )
             )
 
-            // 4. Initialize Hardware Encoder with automatic Software fallback chain
+            // 5. Initialize Hardware Encoder with automatic Software fallback chain
             val encoderChain = DeviceCapabilityAnalyzer.resolveEncoderChain(capabilityReport, effectiveConfig.codec)
             val (openedCodec, openedSurface, chosenEncoder) = openEncoderFromChain(
                 chain = encoderChain,
@@ -735,6 +754,255 @@ object VideoExportEngine {
         "img_tpl_motion" -> R.drawable.img_tpl_motion
         "img_tpl_street_cinema" -> R.drawable.img_tpl_street_cinema
         else -> R.drawable.img_tpl_documentary
+    }
+
+    internal fun isPassthroughEligible(project: StudioProject, config: ExportConfiguration): Boolean {
+        if (config.mode == ExportMode.HIGH_QUALITY) return false
+        val layerVis = project.trackLayers.associate { it.trackType to it.isVisible }
+        val visibleClips = project.clips.filter { !it.isHidden && (layerVis[it.trackType] != false) }
+        if (visibleClips.size != 1) return false
+        val sole = visibleClips.first()
+        val src = sole.mediaSource ?: return false
+        if (sole.trackType != TrackType.VIDEO || !src.isVideo || src.uriString.isNullOrBlank()) return false
+        if (sole.startMs > 120L) return false
+        if (kotlin.math.abs(sole.playbackSpeed - 1.0f) > 0.02f) return false
+        if (sole.opacity < 0.99f || kotlin.math.abs(sole.scale - 1.0f) > 0.02f) return false
+        if (kotlin.math.abs(sole.posX) > 0.01f || kotlin.math.abs(sole.posY) > 0.01f || kotlin.math.abs(sole.rotation) > 0.5f) return false
+        if (sole.vfxConfig != null && sole.vfxConfig.effectType != com.example.domain.model.VfxEffectType.NONE) return false
+        if (sole.transitionIn != com.example.domain.model.TransitionType.NONE || sole.transitionOut != com.example.domain.model.TransitionType.NONE) return false
+        if (sole.borderConfig.style != com.example.domain.model.BorderShapeStyle.NONE) return false
+        if (sole.maskConfig.shape != com.example.domain.model.MaskShape.NONE) return false
+        if (sole.blendMode != com.example.domain.model.BlendModeOption.NORMAL) return false
+        if (sole.colorGrade.chromaKeyEnabled || sole.colorGrade.brightness != 0f || sole.colorGrade.contrast != 1f || sole.colorGrade.saturation != 1f || sole.colorGrade.temperature != 0f || sole.colorGrade.glow > 0.01f || sole.colorGrade.blurRadius > 0.01f) return false
+        if (sole.speedRamp.points.any { kotlin.math.abs(it.speed - 1.0f) > 0.02f }) return false
+        if (sole.audioConfig.isMuted || kotlin.math.abs(sole.audioConfig.volume - 1.0f) > 0.05f || kotlin.math.abs(project.masterVolume - 1.0f) > 0.05f) return false
+        if (sole.lockedSfxId != null || sole.keyframes.isNotEmpty()) return false
+        return true
+    }
+
+    private suspend fun tryFastDirectRemux(
+        context: Context,
+        exportId: String,
+        project: StudioProject,
+        effectiveConfig: ExportConfiguration,
+        estimatedTotalBytes: Long,
+        startWallMs: Long,
+        memManager: AdaptiveMemoryManager,
+        thermalMonitor: ThermalMonitor,
+        pauseCheck: () -> Boolean,
+        onSnapshot: (ExportProgressSnapshot) -> Unit
+    ): ExportResult? {
+        val sole = project.clips.firstOrNull { !it.isHidden } ?: return null
+        val uriStr = sole.mediaSource?.uriString ?: return null
+        val extractor = android.media.MediaExtractor()
+        var target: StreamingExportTarget? = null
+        var muxerStarted = false
+        var pausedMs = 0L
+
+        return try {
+            if (!MediaProbeHelper.setExtractorDataSource(context, extractor, uriStr)) {
+                extractor.release()
+                return null
+            }
+            var srcVideoIdx = -1
+            var srcAudioIdx = -1
+            var srcVideoFmt: MediaFormat? = null
+            var srcAudioFmt: MediaFormat? = null
+            for (i in 0 until extractor.trackCount) {
+                val fmt = extractor.getTrackFormat(i)
+                val mime = fmt.getString(MediaFormat.KEY_MIME) ?: continue
+                if (srcVideoIdx < 0 && mime.startsWith("video/")) {
+                    srcVideoIdx = i
+                    srcVideoFmt = fmt
+                } else if (srcAudioIdx < 0 && mime.startsWith("audio/")) {
+                    srcAudioIdx = i
+                    srcAudioFmt = fmt
+                }
+            }
+            if (srcVideoIdx < 0 || srcVideoFmt == null) {
+                extractor.release()
+                return null
+            }
+
+            // Require matching aspect/resolution compatibility for direct remux; otherwise let full renderer handle it
+            val srcW = if (srcVideoFmt.containsKey(MediaFormat.KEY_WIDTH)) srcVideoFmt.getInteger(MediaFormat.KEY_WIDTH) else 0
+            val srcH = if (srcVideoFmt.containsKey(MediaFormat.KEY_HEIGHT)) srcVideoFmt.getInteger(MediaFormat.KEY_HEIGHT) else 0
+            if (srcW <= 0 || srcH <= 0) {
+                extractor.release()
+                return null
+            }
+
+            val safeName = project.name.replace(Regex("[^a-zA-Z0-9_\\-]"), "_").ifBlank { "ChitraFlow_Fast" }
+            val fileName = "${safeName}_FAST_${System.currentTimeMillis()}.mp4"
+            target = ExportStorageManager.openStreamingTarget(context, fileName)
+            val muxer = target.muxer
+
+            val outVideoIdx = muxer.addTrack(srcVideoFmt)
+            val outAudioIdx = if (srcAudioIdx >= 0 && srcAudioFmt != null) muxer.addTrack(srcAudioFmt) else -1
+            if (srcVideoFmt.containsKey(MediaFormat.KEY_ROTATION)) {
+                runCatching { muxer.setOrientationHint(srcVideoFmt.getInteger(MediaFormat.KEY_ROTATION)) }
+            }
+
+            extractor.selectTrack(srcVideoIdx)
+            if (srcAudioIdx >= 0) extractor.selectTrack(srcAudioIdx)
+
+            val trimStartUs = sole.trimStartMs.coerceAtLeast(0L) * 1000L
+            val trimEndUs = (sole.trimStartMs + sole.durationMs).coerceAtLeast(sole.trimStartMs + 1_000L) * 1000L
+            if (trimStartUs > 0L) {
+                extractor.seekTo(trimStartUs, android.media.MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+            }
+
+            muxer.start()
+            muxerStarted = true
+
+            val buffer = java.nio.ByteBuffer.allocateDirect(1024 * 1024)
+            val info = MediaCodec.BufferInfo()
+            var basePtsUs = -1L
+            var lastVideoPtsUs = -1L
+            var lastAudioPtsUs = -1L
+            var packetCount = 0
+            val totalDurUs = (trimEndUs - trimStartUs).coerceAtLeast(1_000_000L)
+
+            while (true) {
+                kotlinx.coroutines.currentCoroutineContext().ensureActive()
+
+                if (pauseCheck()) {
+                    val pStart = SystemClock.elapsedRealtime()
+                    while (pauseCheck()) {
+                        kotlinx.coroutines.currentCoroutineContext().ensureActive()
+                        delay(150L)
+                    }
+                    pausedMs += (SystemClock.elapsedRealtime() - pStart)
+                }
+
+                val trackIdx = extractor.sampleTrackIndex
+                if (trackIdx < 0) break
+                val sampleSize = extractor.readSampleData(buffer, 0)
+                if (sampleSize < 0) break
+
+                val samplePtsUs = extractor.sampleTime
+                if (samplePtsUs > trimEndUs + 80_000L && trackIdx == srcVideoIdx) {
+                    break
+                }
+                if (samplePtsUs >= trimStartUs - 40_000L) {
+                    if (basePtsUs < 0L) basePtsUs = samplePtsUs
+                    val normPtsUs = (samplePtsUs - basePtsUs).coerceAtLeast(0L)
+                    val isVideo = (trackIdx == srcVideoIdx)
+                    val outTrack = if (isVideo) outVideoIdx else outAudioIdx
+                    if (outTrack >= 0) {
+                        val safePts = if (isVideo) {
+                            val p = if (normPtsUs <= lastVideoPtsUs) lastVideoPtsUs + 1000L else normPtsUs
+                            lastVideoPtsUs = p
+                            p
+                        } else {
+                            val p = if (normPtsUs <= lastAudioPtsUs) lastAudioPtsUs + 1000L else normPtsUs
+                            lastAudioPtsUs = p
+                            p
+                        }
+                        info.offset = 0
+                        info.size = sampleSize
+                        info.presentationTimeUs = safePts
+                        info.flags = extractor.sampleFlags
+                        buffer.position(0)
+                        buffer.limit(sampleSize)
+                        muxer.writeSampleData(outTrack, buffer, info)
+                    }
+
+                    if (packetCount % 180 == 0) {
+                        val frac = ((samplePtsUs - trimStartUs).toFloat() / totalDurUs.toFloat()).coerceIn(0.02f, 0.98f)
+                        val elapsed = (SystemClock.elapsedRealtime() - startWallMs - pausedMs).coerceAtLeast(1L)
+                        val eta = if (frac > 0.04f) ((elapsed / frac) * (1f - frac)).toLong().coerceAtLeast(0L) else 0L
+                        val mem = memManager.evaluateProfile(thermalMonitor.pollCurrentLevel())
+                        onSnapshot(
+                            ExportProgressSnapshot(
+                                exportId = exportId,
+                                progress = 0.03f + 0.95f * frac,
+                                statusText = "ফাস্ট রিমাক্স স্ট্রিমিং (${(frac * 100).toInt()}%)...",
+                                elapsedMs = elapsed,
+                                estimatedRemainingMs = eta,
+                                resolutionLabel = "${srcW}x${srcH}",
+                                fps = effectiveConfig.fps.fps,
+                                codecLabel = "FAST COPY",
+                                encoderInfo = "Zero-Reencode Direct Passthrough",
+                                isHardwareEncoder = true,
+                                outputBytesWritten = target.currentWrittenBytes(),
+                                estimatedTotalBytes = estimatedTotalBytes,
+                                currentFrame = packetCount,
+                                totalFrames = packetCount.coerceAtLeast(1),
+                                isPaused = false,
+                                thermalLevel = thermalMonitor.pollCurrentLevel(),
+                                memoryTier = mem.tier,
+                                availableRamMb = mem.availableSystemRamMb
+                            )
+                        )
+                    }
+                    packetCount++
+                }
+                extractor.advance()
+            }
+
+            extractor.release()
+            runCatching { muxer.stop() }.getOrElse { return null }
+            runCatching { muxer.release() }
+
+            val (finalUri, finalSize) = target.finalizeSuccess(context)
+            if (!ExportStorageManager.verifyFinalMp4Integrity(context, finalUri, finalSize)) {
+                target.abortAndCleanup(context)
+                return null
+            }
+
+            val totalElapsed = (SystemClock.elapsedRealtime() - startWallMs - pausedMs).coerceAtLeast(1L)
+            ExportRecoveryStore.clearRecord(context)
+            val memEnd = memManager.evaluateProfile(thermalMonitor.pollCurrentLevel())
+            onSnapshot(
+                ExportProgressSnapshot(
+                    exportId = exportId,
+                    progress = 1f,
+                    statusText = "ফাস্ট এক্সপোর্ট সম্পন্ন!",
+                    elapsedMs = totalElapsed,
+                    estimatedRemainingMs = 0L,
+                    resolutionLabel = "${srcW}x${srcH}",
+                    fps = effectiveConfig.fps.fps,
+                    codecLabel = "FAST COPY",
+                    encoderInfo = "Zero-Reencode Direct Passthrough",
+                    isHardwareEncoder = true,
+                    outputBytesWritten = finalSize,
+                    estimatedTotalBytes = finalSize.coerceAtLeast(1L),
+                    currentFrame = packetCount,
+                    totalFrames = packetCount.coerceAtLeast(1),
+                    isPaused = false,
+                    thermalLevel = thermalMonitor.pollCurrentLevel(),
+                    memoryTier = memEnd.tier,
+                    availableRamMb = memEnd.availableSystemRamMb
+                )
+            )
+            ExportResult(
+                success = true,
+                savedLocationLabel = target.savedLocationLabel,
+                outputUri = finalUri,
+                fileSizeBytes = finalSize,
+                encoderUsed = "Direct Zero-Reencode Passthrough",
+                elapsedMs = totalElapsed,
+                peakMemoryMb = memManager.peakHeapUsedMb,
+                verifiedIntegrity = true
+            )
+        } catch (ce: CancellationException) {
+            runCatching { extractor.release() }
+            if (target != null) {
+                if (muxerStarted) runCatching { target.muxer.stop() }
+                runCatching { target.muxer.release() }
+                target.abortAndCleanup(context)
+            }
+            throw ce
+        } catch (_: Throwable) {
+            runCatching { extractor.release() }
+            if (target != null) {
+                if (muxerStarted) runCatching { target.muxer.stop() }
+                runCatching { target.muxer.release() }
+                target.abortAndCleanup(context)
+            }
+            null
+        }
     }
 
     private class ExportStageException(

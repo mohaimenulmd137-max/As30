@@ -53,8 +53,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
+import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableLongStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
@@ -205,6 +208,32 @@ fun MultiTrackTimeline(
                     tag = "clip_copy_sublayer",
                     onClick = { onDuplicateToSubLayer(selectedClip.id) }
                 )
+                if (!selectedClip.isLocked && (selectedClip.sourceDurationMs == 0L || selectedClip.trackType == TrackType.MUSIC)) {
+                    TimelineQuickActionChip(
+                        label = if (isBangla) "+১০সে" else "+10s",
+                        tint = CyanPlayhead,
+                        tag = "clip_extend_10s",
+                        onClick = {
+                            onTrimClip(
+                                selectedClip.id,
+                                selectedClip.startMs,
+                                (selectedClip.durationMs + 10_000L).coerceAtMost(MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                            )
+                        }
+                    )
+                    TimelineQuickActionChip(
+                        label = if (isBangla) "+১মি" else "+1m",
+                        tint = EmeraldAudio,
+                        tag = "clip_extend_1m",
+                        onClick = {
+                            onTrimClip(
+                                selectedClip.id,
+                                selectedClip.startMs,
+                                (selectedClip.durationMs + 60_000L).coerceAtMost(MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                            )
+                        }
+                    )
+                }
             }
         }
 
@@ -214,6 +243,26 @@ fun MultiTrackTimeline(
             val timelineViewportPx = with(density) { timelineViewportWidthDp.toPx() }
             val halfWidthPx = timelineViewportPx / 2f
             val scrollOffsetPx = halfWidthPx - (playheadMs * pxPerMs)
+
+            // Automatically adapt zoom scale when opening a long project or importing multi-minute/hour media
+            var lastFittedProjectId by remember { mutableStateOf("") }
+            var lastFittedDurationMs by remember { mutableLongStateOf(0L) }
+            LaunchedEffect(project.id, project.totalDurationMs, timelineViewportWidthDp) {
+                val durJump = project.totalDurationMs > 25_000L &&
+                    (project.id != lastFittedProjectId || project.totalDurationMs >= lastFittedDurationMs * 2L)
+                if (durJump) {
+                    val totalSec = (project.totalDurationMs / 1000f).coerceAtLeast(2f)
+                    val fitDp = (timelineViewportWidthDp.value * 0.84f / totalSec).coerceIn(0.02f, 140f)
+                    if (fitDp < pxPerSecDp || project.id != lastFittedProjectId) {
+                        pxPerSecDp = fitDp
+                    }
+                    lastFittedProjectId = project.id
+                    lastFittedDurationMs = project.totalDurationMs
+                } else if (project.id != lastFittedProjectId) {
+                    lastFittedProjectId = project.id
+                    lastFittedDurationMs = project.totalDurationMs
+                }
+            }
 
             Row(modifier = Modifier.fillMaxSize()) {
                 // LEFT SIDEBAR: Layer Header + Zoom (- / ফিট / +) + Reorderable Layers
@@ -246,7 +295,7 @@ fun MultiTrackTimeline(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                onClick = { pxPerSecDp = (pxPerSecDp * 0.72f).coerceIn(0.25f, 160f) },
+                                onClick = { pxPerSecDp = (pxPerSecDp * 0.68f).coerceIn(0.02f, 180f) },
                                 color = StudioSurfaceElevated,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, StudioBorder),
@@ -259,7 +308,7 @@ fun MultiTrackTimeline(
                             Surface(
                                 onClick = {
                                     val totalSec = (project.totalDurationMs / 1000f).coerceAtLeast(2f)
-                                    val fitDp = (timelineViewportWidthDp.value * 0.86f / totalSec).coerceIn(0.25f, 140f)
+                                    val fitDp = (timelineViewportWidthDp.value * 0.86f / totalSec).coerceIn(0.02f, 140f)
                                     pxPerSecDp = fitDp
                                 },
                                 color = Color(0xFF282213),
@@ -280,7 +329,7 @@ fun MultiTrackTimeline(
                                 }
                             }
                             Surface(
-                                onClick = { pxPerSecDp = (pxPerSecDp * 1.35f).coerceIn(0.25f, 160f) },
+                                onClick = { pxPerSecDp = (pxPerSecDp * 1.45f).coerceIn(0.02f, 180f) },
                                 color = StudioSurfaceElevated,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, StudioBorder),
@@ -351,8 +400,10 @@ fun MultiTrackTimeline(
                         }
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Top Timecode Ruler (adaptive multi-minute scale & viewport-culled for 60fps on 60m+ timelines)
+                        // Top Timecode Ruler (exact 1:1 scale across seconds, minutes, and hours)
                         val tickStepSec = when {
+                            pxPerSecDp < 0.08f -> 1800
+                            pxPerSecDp < 0.25f -> 600
                             pxPerSecDp < 0.7f -> 300
                             pxPerSecDp < 1.6f -> 120
                             pxPerSecDp < 3.5f -> 60
@@ -363,6 +414,8 @@ fun MultiTrackTimeline(
                             else -> 2
                         }
                         val minorStep = when {
+                            tickStepSec >= 1800 -> 300
+                            tickStepSec >= 600 -> 120
                             tickStepSec >= 300 -> 60
                             tickStepSec >= 120 -> 30
                             tickStepSec >= 60 -> 15
@@ -370,7 +423,7 @@ fun MultiTrackTimeline(
                             tickStepSec >= 10 -> 2
                             else -> 1
                         }
-                        val totalTimelineSec = (project.totalDurationMs / 1000L).toInt() + 2
+                        val totalTimelineSec = maxOf((project.totalDurationMs / 1000L).toInt(), (playheadMs / 1000L).toInt()) + 30
                         val visMinSecRaw = if (pxPerMs > 0f) (((-scrollOffsetPx - 40f) / (1000f * pxPerMs)).toInt() - tickStepSec) else 0
                         val visMaxSecRaw = if (pxPerMs > 0f) (((timelineViewportPx - scrollOffsetPx + 60f) / (1000f * pxPerMs)).toInt() + tickStepSec) else totalTimelineSec
                         val visStartSec = visMinSecRaw.coerceIn(0, totalTimelineSec)
@@ -453,6 +506,24 @@ fun MultiTrackTimeline(
                                     onMoveClip = onMoveClip,
                                     onTrimClip = onTrimClip
                                 )
+                            }
+                        }
+                    }
+
+                    // 1:1 Ruler Alignment Vertical Drop-Guides for Selected Clip Start & End
+                    if (selectedClip != null) {
+                        val selStartX = scrollOffsetPx + (selectedClip.startMs * pxPerMs)
+                        val selEndX = scrollOffsetPx + (selectedClip.endMs * pxPerMs)
+                        Canvas(modifier = Modifier.fillMaxSize()) {
+                            listOf(selStartX, selEndX).forEach { gx ->
+                                if (gx in -10f..(size.width + 10f)) {
+                                    drawLine(
+                                        color = CyanPlayhead.copy(alpha = 0.55f),
+                                        start = Offset(gx, 0f),
+                                        end = Offset(gx, size.height),
+                                        strokeWidth = 2f
+                                    )
+                                }
                             }
                         }
                     }
@@ -682,7 +753,9 @@ private fun TimelineTrackClipsRow(
     ) {
         clips.forEach { clip ->
             val leftPx = scrollOffsetPx + (clip.startMs * pxPerMs)
-            val widthDp = with(density) { (clip.durationMs * pxPerMs).coerceAtLeast(42f).toDp() }
+            // Exact 1:1 visual width matching the ruler ticks without artificial 42px overhang
+            val rawWidthPx = (clip.durationMs * pxPerMs).coerceAtLeast(3f)
+            val widthDp = with(density) { rawWidthPx.toDp() }
             val isSelected = clip.id == selectedClipId
             val locked = clip.isLocked || layer.isLocked
             val latestClip by rememberUpdatedState(clip)
@@ -692,7 +765,7 @@ private fun TimelineTrackClipsRow(
                     .offset { IntOffset(leftPx.roundToInt(), 3) }
                     .width(widthDp)
                     .height(34.dp)
-                    .clip(RoundedCornerShape(8.dp))
+                    .clip(RoundedCornerShape(6.dp))
                     .background(trackColor.copy(alpha = if (isSelected) 0.96f else 0.72f))
                     .border(
                         width = if (isSelected) 2.dp else 1.dp,
@@ -701,7 +774,7 @@ private fun TimelineTrackClipsRow(
                             locked -> AmberDocumentary.copy(alpha = 0.4f)
                             else -> Color.White.copy(alpha = 0.22f)
                         },
-                        shape = RoundedCornerShape(8.dp)
+                        shape = RoundedCornerShape(6.dp)
                     )
                     .clickable { onSelectClip(clip.id) }
                     .pointerInput(clip.id, locked) {
@@ -757,131 +830,138 @@ private fun TimelineTrackClipsRow(
                     }
                 }
 
-                // Sticky clip title + duration + speed + audio badges (readable even when a 5-10m clip extends offscreen)
-                val clipWidthPx = (clip.durationMs * pxPerMs).coerceAtLeast(42f)
+                // Sticky clip title + duration + speed + audio badges
                 val stickyPadDp = with(density) {
-                    (-leftPx).coerceIn(0f, (clipWidthPx - 110f).coerceAtLeast(0f)).toDp()
+                    (-leftPx).coerceIn(0f, (rawWidthPx - 90f).coerceAtLeast(0f)).toDp()
                 }
-                Row(
+                if (rawWidthPx >= 24f) {
+                    Row(
+                        modifier = Modifier
+                            .fillMaxSize()
+                            .padding(start = stickyPadDp + 6.dp, end = 6.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(3.dp)
+                    ) {
+                        Text(
+                            text = clip.title,
+                            fontSize = 10.sp,
+                            color = TextPrimary,
+                            fontWeight = FontWeight.SemiBold,
+                            maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        if (rawWidthPx >= 86f) {
+                            Text(
+                                text = MediaProbeHelper.formatDurationReadable(clip.durationMs),
+                                fontSize = 9.sp,
+                                color = TextPrimary.copy(alpha = 0.8f),
+                                maxLines = 1
+                            )
+                        }
+                        if (abs(clip.playbackSpeed - 1.0f) > 0.05f && rawWidthPx >= 115f) {
+                            Text(
+                                text = "%.1fx".format(clip.playbackSpeed),
+                                fontSize = 9.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = AmberDocumentary,
+                                maxLines = 1
+                            )
+                        }
+                        if (clip.audioConfig.isMuted) {
+                            Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = CoralAction, modifier = Modifier.size(10.dp))
+                        } else if (clip.audioConfig.isSolo) {
+                            Text("S", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = CyanPlayhead)
+                        }
+                        if (locked) {
+                            Icon(Icons.Default.Lock, contentDescription = "Locked", tint = AmberDocumentary, modifier = Modifier.size(10.dp))
+                        }
+                        if (clip.keyframes.isNotEmpty()) {
+                            Icon(Icons.Default.Diamond, contentDescription = "Keyframes", tint = CyanPlayhead, modifier = Modifier.size(10.dp))
+                        }
+                        if (clip.lockedSfxId != null) {
+                            Icon(Icons.Default.Audiotrack, contentDescription = "SFX", tint = EmeraldAudio, modifier = Modifier.size(10.dp))
+                        }
+                        if (clip.speedRamp.presetName != "Normal (1.0x)") {
+                            Icon(Icons.Default.Speed, contentDescription = "Speed", tint = AmberDocumentary, modifier = Modifier.size(10.dp))
+                        }
+                    }
+                }
+            }
+
+            // Flanking 15.dp Left & Right Trim/Stretch Handles when selected & unlocked
+            // Anchored strictly at exact leftPx and leftPx+rawWidthPx so clip width remains 1:1 with ruler!
+            if (isSelected && !locked) {
+                val handleWidthPx = with(density) { 15.dp.toPx() }
+                // Left trim handle
+                Box(
                     modifier = Modifier
-                        .fillMaxSize()
-                        .padding(start = stickyPadDp + if (isSelected) 18.dp else 6.dp, end = if (isSelected) 18.dp else 6.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                        .offset { IntOffset((leftPx - handleWidthPx).roundToInt(), 2) }
+                        .width(15.dp)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
+                        .background(AmberDocumentary)
+                        .pointerInput(clip.id) {
+                            var initStart = 0L
+                            var initEnd = 0L
+                            var accum = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    initStart = latestClip.startMs
+                                    initEnd = latestClip.endMs
+                                    accum = 0f
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    accum += dragAmount
+                                    val deltaMs = (accum / currentPxPerMs).toLong()
+                                    val nextStart = (initStart + deltaMs).coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
+                                    onTrimClip(
+                                        latestClip.id,
+                                        nextStart,
+                                        (initEnd - nextStart).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                                    )
+                                }
+                            )
+                        }
+                        .testTag("clip_left_trim_handle"),
+                    contentAlignment = Alignment.Center
                 ) {
-                    Text(
-                        text = clip.title,
-                        fontSize = 10.sp,
-                        color = TextPrimary,
-                        fontWeight = FontWeight.SemiBold,
-                        maxLines = 1,
-                        overflow = TextOverflow.Ellipsis,
-                        modifier = Modifier.weight(1f, fill = false)
-                    )
-                    if (clipWidthPx >= 86f) {
-                        Text(
-                            text = MediaProbeHelper.formatDurationReadable(clip.durationMs),
-                            fontSize = 9.sp,
-                            color = TextPrimary.copy(alpha = 0.8f),
-                            maxLines = 1
-                        )
-                    }
-                    if (abs(clip.playbackSpeed - 1.0f) > 0.05f && clipWidthPx >= 115f) {
-                        Text(
-                            text = "%.1fx".format(clip.playbackSpeed),
-                            fontSize = 9.sp,
-                            fontWeight = FontWeight.Bold,
-                            color = AmberDocumentary,
-                            maxLines = 1
-                        )
-                    }
-                    if (clip.audioConfig.isMuted) {
-                        Icon(Icons.AutoMirrored.Filled.VolumeOff, contentDescription = "Muted", tint = CoralAction, modifier = Modifier.size(10.dp))
-                    } else if (clip.audioConfig.isSolo) {
-                        Text("S", fontSize = 9.sp, fontWeight = FontWeight.ExtraBold, color = CyanPlayhead)
-                    }
-                    if (locked) {
-                        Icon(Icons.Default.Lock, contentDescription = "Locked", tint = AmberDocumentary, modifier = Modifier.size(10.dp))
-                    }
-                    if (clip.keyframes.isNotEmpty()) {
-                        Icon(Icons.Default.Diamond, contentDescription = "Keyframes", tint = CyanPlayhead, modifier = Modifier.size(10.dp))
-                    }
-                    if (clip.lockedSfxId != null) {
-                        Icon(Icons.Default.Audiotrack, contentDescription = "SFX", tint = EmeraldAudio, modifier = Modifier.size(10.dp))
-                    }
-                    if (clip.speedRamp.presetName != "Normal (1.0x)") {
-                        Icon(Icons.Default.Speed, contentDescription = "Speed", tint = AmberDocumentary, modifier = Modifier.size(10.dp))
-                    }
+                    Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
                 }
 
-                // Left & Right 16.dp Trim Handles (honors full sourceDurationMs up to 2h) when selected & unlocked
-                if (isSelected && !locked) {
-                    // Left trim bar (adjusts startMs + trimStartMs + durationMs)
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterStart)
-                            .width(16.dp)
-                            .fillMaxHeight()
-                            .background(AmberDocumentary)
-                            .pointerInput(clip.id) {
-                                var initStart = 0L
-                                var initEnd = 0L
-                                var accum = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        initStart = latestClip.startMs
-                                        initEnd = latestClip.endMs
-                                        accum = 0f
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        accum += dragAmount
-                                        val deltaMs = (accum / currentPxPerMs).toLong()
-                                        val nextStart = (initStart + deltaMs).coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
-                                        onTrimClip(
-                                            latestClip.id,
-                                            nextStart,
-                                            (initEnd - nextStart).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
-                                        )
-                                    }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
-                    }
-
-                    // Right trim bar (adjusts durationMs up to remaining source or MAX_TIMELINE_DURATION_MS)
-                    Box(
-                        modifier = Modifier
-                            .align(Alignment.CenterEnd)
-                            .width(16.dp)
-                            .fillMaxHeight()
-                            .background(AmberDocumentary)
-                            .pointerInput(clip.id) {
-                                var initDur = 0L
-                                var accum = 0f
-                                detectHorizontalDragGestures(
-                                    onDragStart = {
-                                        initDur = latestClip.durationMs
-                                        accum = 0f
-                                    },
-                                    onHorizontalDrag = { change, dragAmount ->
-                                        change.consume()
-                                        accum += dragAmount
-                                        val deltaMs = (accum / currentPxPerMs).toLong()
-                                        onTrimClip(
-                                            latestClip.id,
-                                            latestClip.startMs,
-                                            (initDur + deltaMs).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
-                                        )
-                                    }
-                                )
-                            },
-                        contentAlignment = Alignment.Center
-                    ) {
-                        Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
-                    }
+                // Right stretch/trim handle
+                Box(
+                    modifier = Modifier
+                        .offset { IntOffset((leftPx + rawWidthPx).roundToInt(), 2) }
+                        .width(15.dp)
+                        .height(36.dp)
+                        .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
+                        .background(AmberDocumentary)
+                        .pointerInput(clip.id) {
+                            var initDur = 0L
+                            var accum = 0f
+                            detectHorizontalDragGestures(
+                                onDragStart = {
+                                    initDur = latestClip.durationMs
+                                    accum = 0f
+                                },
+                                onHorizontalDrag = { change, dragAmount ->
+                                    change.consume()
+                                    accum += dragAmount
+                                    val deltaMs = (accum / currentPxPerMs).toLong()
+                                    onTrimClip(
+                                        latestClip.id,
+                                        latestClip.startMs,
+                                        (initDur + deltaMs).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                                    )
+                                }
+                            )
+                        }
+                        .testTag("clip_right_trim_handle"),
+                    contentAlignment = Alignment.Center
+                ) {
+                    Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
                 }
             }
         }

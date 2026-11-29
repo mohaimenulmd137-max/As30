@@ -77,7 +77,14 @@ object UniversalMapRenderer {
         // 3. Base World Landmasses & Coastlines
         drawContinents(canvas, width, height, config.projectionMode, camera, theme, config.showCountryBorders)
 
-        // 4. Country / Empire Highlight Regions (with Animated Border Draw & Territory Expansion)
+        // 3b. Focus Spotlight Dimming (dims non-selected background so highlighted regions pop)
+        if (config.focusSpotlightDim && config.regions.any { it.isVisible }) {
+            canvas.drawRect(0f, 0f, width, height, Paint().apply {
+                color = 0x6E02050C.toInt()
+            })
+        }
+
+        // 4. Country / Empire Highlight Regions (with Reveal Styles & Staged Timing)
         drawRegions(canvas, width, height, config, camera, rawNorm, typeface)
 
         // 5. Base Country Name Labels (if enabled & zoomed cleanly)
@@ -119,8 +126,11 @@ object UniversalMapRenderer {
         drawMarkersAndHazards(canvas, width, height, config, camera, rawNorm, playheadMs, theme, typeface)
         drawTextLabels(canvas, width, height, config, camera, rawNorm, typeface)
 
-        // 9. Documentary HUD (Coordinates, Compass Rose, Scale Bar, Title Plate)
-        drawMapHud(canvas, width, height, config, camera, theme, typeface)
+        // 8b. Educational Documentary Fact Cards
+        drawEducationalCards(canvas, width, height, config, camera, rawNorm, theme, typeface)
+
+        // 9. Documentary HUD (Coordinates, Compass Rose, Scale Bar, Title Plate, Year Counter, Legend Box)
+        drawMapHud(canvas, width, height, config, camera, rawNorm, theme, typeface)
 
         canvas.restore()
     }
@@ -303,12 +313,27 @@ object UniversalMapRenderer {
 
         config.regions.filter { it.isVisible }.forEach { regionLayer ->
             val def = WorldCartographyData.selectableRegions.firstOrNull { it.id == regionLayer.regionId } ?: return@forEach
-            val span = (regionLayer.endFrac - regionLayer.startFrac).coerceAtLeast(0.05f)
+            val span = (regionLayer.endFrac - regionLayer.startFrac).coerceAtLeast(0.04f)
             val localT = ((normTime - regionLayer.startFrac) / span).coerceIn(0f, 1f)
             if (normTime < regionLayer.startFrac || normTime > regionLayer.endFrac + 0.02f) return@forEach
 
-            val reveal = (localT * 2.2f).coerceIn(0f, 1f)
-            val fillAlpha = (regionLayer.fillOpacity.coerceIn(0.08f, 0.9f) * reveal * 255).toInt().coerceIn(0, 235)
+            val effectiveStyle = if (regionLayer.territoryExpansion && regionLayer.revealStyle == MapRegionRevealStyle.BORDER_THEN_FILL) {
+                MapRegionRevealStyle.TERRITORY_EXPAND
+            } else {
+                regionLayer.revealStyle
+            }
+
+            val reveal = when (effectiveStyle) {
+                MapRegionRevealStyle.INSTANT -> 1f
+                MapRegionRevealStyle.FADE_GLOW -> (localT * 3.0f).coerceIn(0f, 1f)
+                MapRegionRevealStyle.BORDER_THEN_FILL -> (localT * 2.4f).coerceIn(0f, 1f)
+                MapRegionRevealStyle.TERRITORY_EXPAND -> (localT * 2.2f).coerceIn(0f, 1f)
+            }
+            val fillReveal = when (effectiveStyle) {
+                MapRegionRevealStyle.BORDER_THEN_FILL -> ((reveal - 0.3f) / 0.7f).coerceIn(0f, 1f)
+                else -> reveal
+            }
+            val fillAlpha = (regionLayer.fillOpacity.coerceIn(0.08f, 0.9f) * fillReveal * 255).toInt().coerceIn(0, 235)
             val fillCol = (regionLayer.fillColorHex.toInt() and 0x00FFFFFF) or (fillAlpha shl 24)
             val borderCol = regionLayer.borderColorHex.toInt()
 
@@ -318,21 +343,21 @@ object UniversalMapRenderer {
             }
             val borderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 3.2f
+                strokeWidth = if (effectiveStyle == MapRegionRevealStyle.FADE_GLOW) 4.0f else 3.2f
                 strokeCap = Paint.Cap.ROUND
                 strokeJoin = Paint.Join.ROUND
-                color = borderCol
+                color = (borderCol and 0x00FFFFFF) or ((reveal * 255).toInt().coerceIn(40, 255) shl 24)
             }
             val glowBorderPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
                 style = Paint.Style.STROKE
-                strokeWidth = 8.5f
+                strokeWidth = if (effectiveStyle == MapRegionRevealStyle.FADE_GLOW) 11.5f else 8.5f
                 strokeCap = Paint.Cap.ROUND
-                color = (borderCol and 0x00FFFFFF) or (0x44 shl 24)
+                color = (borderCol and 0x00FFFFFF) or ((0x55 * reveal).toInt().coerceIn(0, 120) shl 24)
             }
 
             def.rings.forEach { ring ->
-                val scaledRing = if (regionLayer.territoryExpansion) {
-                    val expScale = 0.25f + 0.85f * localT
+                val scaledRing = if (regionLayer.territoryExpansion || effectiveStyle == MapRegionRevealStyle.TERRITORY_EXPAND) {
+                    val expScale = (0.22f + 0.78f * (localT * 1.8f).coerceIn(0f, 1f))
                     ring.map { (lat, lon) ->
                         (def.centerLat + (lat - def.centerLat) * expScale) to
                             (def.centerLon + (lon - def.centerLon) * expScale)
@@ -341,8 +366,8 @@ object UniversalMapRenderer {
 
                 val path = buildProjectedRingPath(scaledRing, camera, config.projectionMode, width, height, 0f, unwrap = true)
                 if (path != null) {
-                    canvas.drawPath(path, fillPaint)
-                    if (regionLayer.borderDrawAnimated && reveal < 0.99f) {
+                    if (fillAlpha > 0) canvas.drawPath(path, fillPaint)
+                    if (regionLayer.borderDrawAnimated && effectiveStyle == MapRegionRevealStyle.BORDER_THEN_FILL && reveal < 0.99f) {
                         val pm = PathMeasure(path, false)
                         val partial = Path()
                         pm.getSegment(0f, pm.length * reveal, partial, true)
@@ -862,12 +887,88 @@ object UniversalMapRenderer {
         }
     }
 
+    private fun drawEducationalCards(
+        canvas: Canvas,
+        width: Float,
+        height: Float,
+        config: UniversalMapConfig,
+        camera: EvaluatedMapCamera,
+        normTime: Float,
+        theme: MapThemeStyle,
+        typeface: Typeface
+    ) {
+        val activeCards = config.educationalCards.filter {
+            it.isVisible && (it.title.isNotBlank() || it.bodyStats.isNotBlank()) &&
+                normTime in it.startFrac..it.endFrac
+        }
+        if (activeCards.isEmpty()) return
+        val unitScale = (minOf(width, height) / 420f).coerceIn(0.75f, 3.0f)
+        var fixedCornerY = 56f * unitScale
+
+        activeCards.forEach { card ->
+            val titleP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                textSize = 11.2f * unitScale
+                color = card.colorHex.toInt()
+            }
+            val bodyP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.typeface = typeface
+                textSize = 9.2f * unitScale
+                color = Color.WHITE
+            }
+            val maxTextW = maxOf(
+                if (card.title.isNotBlank()) titleP.measureText(card.title) else 0f,
+                if (card.bodyStats.isNotBlank()) bodyP.measureText(card.bodyStats) else 0f
+            ).coerceAtMost(width * 0.56f)
+            val boxW = (maxTextW + 20f * unitScale).coerceAtLeast(110f * unitScale)
+            val boxH = if (card.bodyStats.isNotBlank()) 36f * unitScale else 22f * unitScale
+
+            val geoPt = if (card.attachToGeo) {
+                WorldCartographyData.projectLatLon(card.lat, card.lon, camera, config.projectionMode, width, height)
+            } else null
+
+            val left: Float
+            val top: Float
+            if (geoPt != null && geoPt.visible) {
+                left = (geoPt.x - boxW * 0.5f).coerceIn(8f * unitScale, (width - boxW - 8f * unitScale).coerceAtLeast(8f))
+                top = (geoPt.y - boxH - 22f * unitScale).coerceIn(48f * unitScale, (height - boxH - 36f * unitScale).coerceAtLeast(48f))
+            } else {
+                left = 10f * unitScale
+                top = fixedCornerY.coerceAtMost((height - boxH - 36f * unitScale).coerceAtLeast(48f))
+                fixedCornerY += boxH + 6f * unitScale
+            }
+
+            val rect = RectF(left, top, left + boxW, top + boxH)
+            canvas.drawRoundRect(rect, 9f * unitScale, 9f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                color = 0xD6080E1A.toInt()
+            })
+            canvas.drawRoundRect(rect, 9f * unitScale, 9f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE
+                strokeWidth = 1.6f * unitScale
+                color = card.colorHex.toInt()
+            })
+            if (geoPt != null && geoPt.visible) {
+                canvas.drawLine(rect.centerX(), rect.bottom, geoPt.x, geoPt.y, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    color = card.colorHex.toInt(); strokeWidth = 1.8f * unitScale
+                })
+                canvas.drawCircle(geoPt.x, geoPt.y, 4f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = card.colorHex.toInt() })
+            }
+            if (card.title.isNotBlank()) {
+                canvas.drawText(card.title, rect.left + 9f * unitScale, rect.top + 14f * unitScale, titleP)
+            }
+            if (card.bodyStats.isNotBlank()) {
+                canvas.drawText(card.bodyStats, rect.left + 9f * unitScale, rect.top + 28f * unitScale, bodyP)
+            }
+        }
+    }
+
     private fun drawMapHud(
         canvas: Canvas,
         width: Float,
         height: Float,
         config: UniversalMapConfig,
         camera: EvaluatedMapCamera,
+        normTime: Float,
         theme: MapThemeStyle,
         typeface: Typeface
     ) {
@@ -951,6 +1052,65 @@ object UniversalMapRenderer {
                 this.typeface = typeface; textSize = 8.5f * unitScale; color = theme.textHex.toInt(); textAlign = Paint.Align.RIGHT
             }
             canvas.drawText("~${approxKm} km", bx + barW, by - 5f * unitScale, kmPaint)
+        }
+
+        // Historical Year Counter HUD (top center-right)
+        if (config.showHistoricalYearHud) {
+            val yearNow = (config.startYear + (config.endYear - config.startYear) * normTime).toInt()
+            val yearText = "${config.yearPrefix}$yearNow".trim()
+            val yearPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                this.typeface = Typeface.create(typeface, Typeface.BOLD)
+                textSize = 15f * unitScale
+                color = theme.accentHex.toInt()
+            }
+            val tw = yearPaint.measureText(yearText)
+            val rightLimit = if (config.showCompassRose) width - 48f * unitScale else width - 10f * unitScale
+            val rect = RectF(
+                (rightLimit - tw - 18f * unitScale).coerceAtLeast(10f * unitScale),
+                10f * unitScale,
+                rightLimit,
+                34f * unitScale
+            )
+            canvas.drawRoundRect(rect, 8f * unitScale, 8f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC070B14.toInt() })
+            canvas.drawRoundRect(rect, 8f * unitScale, 8f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                style = Paint.Style.STROKE; strokeWidth = 1.4f * unitScale; color = theme.accentHex.toInt()
+            })
+            canvas.drawText(yearText, rect.left + 9f * unitScale, rect.bottom - 6.5f * unitScale, yearPaint)
+        }
+
+        // Documentary Auto Legend Box (bottom-left above coordinates)
+        if (config.showLegendBox) {
+            val legendEntries = buildList {
+                config.regions.filter { it.isVisible }.take(4).forEach { r ->
+                    val lbl = r.customLabel.ifBlank { WorldCartographyData.selectableRegions.firstOrNull { it.id == r.regionId }?.nameBn ?: r.regionId }
+                    add(lbl to r.fillColorHex.toInt())
+                }
+                config.routes.filter { it.isVisible }.take(2).forEach { rt ->
+                    add(rt.name to rt.colorHex.toInt())
+                }
+            }
+            if (legendEntries.isNotEmpty()) {
+                val legPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                    this.typeface = typeface
+                    textSize = 8.8f * unitScale
+                    color = Color.WHITE
+                }
+                val maxW = legendEntries.maxOf { legPaint.measureText(it.first) }.coerceAtMost(width * 0.42f)
+                val rowH = 13f * unitScale
+                val boxW = maxW + 24f * unitScale
+                val boxH = legendEntries.size * rowH + 10f * unitScale
+                val bottomAnchor = if (config.showCoordinatesHud) height - 32f * unitScale else height - 10f * unitScale
+                val rect = RectF(10f * unitScale, (bottomAnchor - boxH).coerceAtLeast(48f * unitScale), 10f * unitScale + boxW, bottomAnchor)
+                canvas.drawRoundRect(rect, 7f * unitScale, 7f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = 0xCC070B14.toInt() })
+                canvas.drawRoundRect(rect, 7f * unitScale, 7f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    style = Paint.Style.STROKE; strokeWidth = 1.0f * unitScale; color = theme.gridHex.toInt()
+                })
+                legendEntries.forEachIndexed { idx, (name, colInt) ->
+                    val cy = rect.top + 9f * unitScale + idx * rowH
+                    canvas.drawCircle(rect.left + 9f * unitScale, cy, 3.6f * unitScale, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = colInt })
+                    canvas.drawText(name, rect.left + 17f * unitScale, cy + 3f * unitScale, legPaint)
+                }
+            }
         }
     }
 

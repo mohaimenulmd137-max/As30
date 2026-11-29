@@ -27,7 +27,7 @@ object MapPresetCatalog {
                 durationMs = 9_000L,
                 keyframes = listOf(
                     MapCameraKeyframe("w1", "সংক্ষিপ্ত", 0f, 23.6f, 89.8f, 3.8f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
-                    MapCameraKeyframe("w2", "ফোকাস", 0.55f, 23.81f, 90.41f, 6.2f, -3f, 22f, MapCameraEasing.CINEMA_FLIGHT),
+                    MapCameraKeyframe("w2", "ফোকাস", 0.55f, 23.81f, 90.41f, 6.2f, -3f, 22f, MapCameraEasing.EASE_IN_OUT),
                     MapCameraKeyframe("w3", "চূড়ান্ত", 1.0f, 23.81f, 90.41f, 7.0f, 0f, 18f, MapCameraEasing.EASE_IN_OUT)
                 ),
                 regions = listOf(
@@ -97,7 +97,7 @@ object MapPresetCatalog {
                 durationMs = 8_500L,
                 keyframes = listOf(
                     MapCameraKeyframe("fr1", "বিস্তৃত", 0f, 49.0f, 32.0f, 3.0f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
-                    MapCameraKeyframe("fr2", "ফ্রন্টলাইন", 0.7f, 49.5f, 35.0f, 5.2f, 4f, 18f, MapCameraEasing.CINEMA_FLIGHT)
+                    MapCameraKeyframe("fr2", "ফ্রন্টলাইন", 0.7f, 49.5f, 35.0f, 5.2f, 4f, 18f, MapCameraEasing.EASE_IN_OUT)
                 ),
                 regions = listOf(
                     MapRegionLayer(regionId = "ukr", customLabel = "প্রতিরক্ষা বলয়", fillColorHex = 0xFF38BDF8, borderColorHex = 0xFF00E5FF, fillOpacity = 0.35f, borderDrawAnimated = true)
@@ -156,7 +156,7 @@ object MapPresetCatalog {
                 durationMs = 10_000L,
                 keyframes = listOf(
                     MapCameraKeyframe("h1", "মেসোপটেমিয়া", 0f, 32f, 48f, 2.8f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
-                    MapCameraKeyframe("h2", "সিন্ধু ও বাংলা", 0.55f, 26f, 75f, 3.1f, 0f, 12f, MapCameraEasing.CINEMA_FLIGHT),
+                    MapCameraKeyframe("h2", "সিন্ধু ও বাংলা", 0.55f, 26f, 75f, 3.1f, 0f, 12f, MapCameraEasing.EASE_IN_OUT),
                     MapCameraKeyframe("h3", "সিল্ক রোড", 1.0f, 34f, 82f, 2.4f, 0f, 0f, MapCameraEasing.EASE_IN_OUT)
                 ),
                 regions = listOf(
@@ -315,7 +315,7 @@ object MapPresetCatalog {
                 durationMs = 8_000L,
                 keyframes = listOf(
                     MapCameraKeyframe("p1", "এশিয়া", 0f, 26f, 82f, 1.8f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
-                    MapCameraKeyframe("p2", "বাংলাদেশ-ভারত", 0.65f, 24.5f, 86.5f, 3.9f, 0f, 14f, MapCameraEasing.CINEMA_FLIGHT)
+                    MapCameraKeyframe("p2", "বাংলাদেশ-ভারত", 0.65f, 24.5f, 86.5f, 3.9f, 0f, 14f, MapCameraEasing.EASE_IN_OUT)
                 ),
                 regions = listOf(
                     MapRegionLayer(regionId = "bgd", customLabel = "বাংলাদেশ", fillColorHex = 0xFF10B981, borderColorHex = 0xFF00E5FF, borderDrawAnimated = true, startFrac = 0.1f),
@@ -415,7 +415,7 @@ object MapPresetCatalog {
                 durationMs = 9_000L,
                 keyframes = listOf(
                     MapCameraKeyframe("wx1", "বঙ্গোপসাগর", 0f, 17.5f, 89.5f, 3.0f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
-                    MapCameraKeyframe("wx2", "উপকূলে আঘাত", 0.72f, 22.1f, 90.3f, 4.8f, 0f, 14f, MapCameraEasing.CINEMA_FLIGHT)
+                    MapCameraKeyframe("wx2", "উপকূলে আঘাত", 0.72f, 22.1f, 90.3f, 4.8f, 0f, 14f, MapCameraEasing.EASE_IN_OUT)
                 ),
                 regions = listOf(
                     MapRegionLayer(regionId = "bgd", customLabel = "উপকূলীয় সতর্কতা", fillColorHex = 0xFF0EA5E9, borderColorHex = 0xFF38BDF8, fillOpacity = 0.28f)
@@ -437,6 +437,76 @@ object MapPresetCatalog {
                     MapMarkerLayer(label = "উপকূলীয় বন্যা", lat = 22.3f, lon = 90.2f, markerType = MapMarkerType.FLOOD, colorHex = 0xFF38BDF8, sizeScale = 1.3f, startFrac = 0.35f),
                     MapMarkerLayer(label = "ভূমিকম্প কেন্দ্র", lat = 24.89f, lon = 91.87f, markerType = MapMarkerType.EARTHQUAKE, colorHex = 0xFFFACC15, sizeScale = 1.3f),
                     MapMarkerLayer(label = "বনাঞ্চল আগুন", lat = 21.4f, lon = 92.1f, markerType = MapMarkerType.FIRE, colorHex = 0xFFFF3B30, sizeScale = 1.25f)
+                )
+            )
+        ),
+
+        // 7. EDUCATIONAL & DOCUMENTARY STAGED SHOWCASE
+        MapAnimationPreset(
+            id = "edu_bd_8_divisions",
+            category = MapPresetCategory.POLITICS,
+            titleBn = "বাংলাদেশ ৮ বিভাগ ধারাবাহিক (Staged)",
+            titleEn = "Bangladesh 8 Divisions Staged",
+            descriptionBn = "১টি করে বিভাগ হাইলাইট, ফোকাস স্পটলাইট, লিজেন্ড বক্স ও তথ্য কার্ড",
+            config = UniversalMapConfig(
+                title = "বাংলাদেশের ৮টি প্রশাসনিক বিভাগ",
+                subtitle = "ধাপে ধাপে মানচিত্র পরিচিতি",
+                projectionMode = MapProjectionMode.WORLD_2D,
+                themeStyle = MapThemeStyle.POLITICAL_ATLAS,
+                durationMs = 16_000L,
+                focusSpotlightDim = true,
+                showLegendBox = true,
+                keyframes = listOf(
+                    MapCameraKeyframe("bd1", "সমগ্র বাংলাদেশ", 0f, 23.75f, 90.35f, 5.2f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
+                    MapCameraKeyframe("bd2", "বিভাগীয় ফোকাস", 0.9f, 23.75f, 90.35f, 5.6f, 0f, 10f, MapCameraEasing.EASE_IN_OUT)
+                ),
+                regions = listOf(
+                    MapRegionLayer(regionId = "div_dhaka", customLabel = "ঢাকা", fillColorHex = 0xFF10B981, borderColorHex = 0xFF2CE59B, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.02f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_ctg", customLabel = "চট্টগ্রাম", fillColorHex = 0xFF00E5FF, borderColorHex = 0xFF38BDF8, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.14f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_syl", customLabel = "সিলেট", fillColorHex = 0xFFFFB300, borderColorHex = 0xFFFDE047, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.26f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_raj", customLabel = "রাজশাহী", fillColorHex = 0xFFF97316, borderColorHex = 0xFFFB923C, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.38f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_rng", customLabel = "রংপুর", fillColorHex = 0xFFA855F7, borderColorHex = 0xFFC084FC, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.50f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_khl", customLabel = "খুলনা", fillColorHex = 0xFF38BDF8, borderColorHex = 0xFF7DD3FC, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.62f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_bar", customLabel = "বরিশাল", fillColorHex = 0xFFEC4899, borderColorHex = 0xFFF472B6, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.74f, endFrac = 1.0f),
+                    MapRegionLayer(regionId = "div_mym", customLabel = "ময়মনসিংহ", fillColorHex = 0xFFFACC15, borderColorHex = 0xFFFEF08A, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.85f, endFrac = 1.0f)
+                ),
+                educationalCards = listOf(
+                    MapEducationalCard(title = "বাংলাদেশ · ৮ বিভাগ", bodyStats = "৬৪ জেলা · রাজধানী ঢাকা · আয়তন ১,৪৭,৫৭০ বর্গ কি.মি.", lat = 23.81f, lon = 90.41f, attachToGeo = false, colorHex = 0xFF2CE59B, startFrac = 0.05f, endFrac = 0.98f)
+                )
+            )
+        ),
+        MapAnimationPreset(
+            id = "edu_history_year_cards",
+            category = MapPresetCategory.HISTORY,
+            titleBn = "ইতিহাস ও তথ্য কার্ড (সাল কাউন্টার)",
+            titleEn = "Historical Year HUD & Cards",
+            descriptionBn = "চলমান সাল কাউন্টার (১২০৬➔২০২৬), স্পটলাইট ও ডকুমেন্টারি তথ্য কার্ড",
+            config = UniversalMapConfig(
+                title = "বাংলার ইতিহাস ও বিবর্তন",
+                subtitle = "বাংলা সালতানাত ➔ মোঘল ➔ আধুনিক বাংলাদেশ",
+                projectionMode = MapProjectionMode.WORLD_2D,
+                themeStyle = MapThemeStyle.HISTORICAL_PARCHMENT,
+                durationMs = 14_000L,
+                focusSpotlightDim = true,
+                showHistoricalYearHud = true,
+                startYear = 1206,
+                endYear = 1971,
+                yearPrefix = "সাল ",
+                showLegendBox = true,
+                keyframes = listOf(
+                    MapCameraKeyframe("hy1", "গৌড় ও বাংলা", 0f, 24.2f, 88.8f, 3.1f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
+                    MapCameraKeyframe("hy2", "মোঘল ভারত", 0.45f, 25.5f, 82.0f, 2.5f, 0f, 10f, MapCameraEasing.EASE_IN_OUT),
+                    MapCameraKeyframe("hy3", "১৯৭১ বাংলাদেশ", 0.85f, 23.81f, 90.41f, 4.8f, 0f, 8f, MapCameraEasing.EASE_IN_OUT)
+                ),
+                regions = listOf(
+                    MapRegionLayer(regionId = "emp_bengal", customLabel = "বাংলা সালতানাত", fillColorHex = 0xFFD97706, borderColorHex = 0xFFFFB300, revealStyle = MapRegionRevealStyle.TERRITORY_EXPAND, territoryExpansion = true, startFrac = 0.02f, endFrac = 0.45f),
+                    MapRegionLayer(regionId = "emp_mughal", customLabel = "মোঘল সুবাহ বাংলা", fillColorHex = 0xFFB91C1C, borderColorHex = 0xFFFCA5A5, revealStyle = MapRegionRevealStyle.TERRITORY_EXPAND, territoryExpansion = true, startFrac = 0.32f, endFrac = 0.72f),
+                    MapRegionLayer(regionId = "bgd", customLabel = "স্বাধীন বাংলাদেশ", fillColorHex = 0xFF10B981, borderColorHex = 0xFF00E5FF, revealStyle = MapRegionRevealStyle.BORDER_THEN_FILL, startFrac = 0.65f, endFrac = 1.0f)
+                ),
+                educationalCards = listOf(
+                    MapEducationalCard(title = "১৩৫২: স্বাধীন বাংলা সালতানাত", bodyStats = "শামসউদ্দিন ইলিয়াস শাহ পুরো বাংলাকে একত্রিত করেন", lat = 24.8f, lon = 88.2f, attachToGeo = false, colorHex = 0xFFFFB300, startFrac = 0.05f, endFrac = 0.42f),
+                    MapEducationalCard(title = "১৬১০: ঢাকায় মোঘল রাজধানী", bodyStats = "সুবেদার ইসলাম খান ঢাকাকে জাহাঙ্গীরনগর নামে রাজধানী করেন", lat = 23.81f, lon = 90.41f, attachToGeo = false, colorHex = 0xFFFF4D6D, startFrac = 0.43f, endFrac = 0.70f),
+                    MapEducationalCard(title = "১৯৭১: মহান স্বাধীনতা", bodyStats = "২৬ মার্চ স্বাধীনতা ঘোষণা ও ১৬ ডিসেম্বর চূড়ান্ত বিজয়", lat = 23.81f, lon = 90.41f, attachToGeo = true, colorHex = 0xFF2CE59B, startFrac = 0.71f, endFrac = 1.0f)
                 )
             )
         )

@@ -102,6 +102,13 @@ enum class MapMarkerType(val labelBn: String, val labelEn: String) {
     HEATMAP_NODE("হিটম্যাপ (Heatmap)", "Heatmap")
 }
 
+enum class MapRegionRevealStyle(val labelBn: String, val labelEn: String) {
+    BORDER_THEN_FILL("সীমান্ত ও রঙ", "Border → Fill"),
+    TERRITORY_EXPAND("ভূখণ্ড বিস্তার", "Territory Expand"),
+    FADE_GLOW("গ্লো ও ফেড", "Glow Fade"),
+    INSTANT("সরাসরি", "Instant")
+}
+
 data class MapLatLon(
     val lat: Float,
     val lon: Float
@@ -128,6 +135,7 @@ data class MapRegionLayer(
     val fillOpacity: Float = 0.42f,
     val borderDrawAnimated: Boolean = true,
     val territoryExpansion: Boolean = false,
+    val revealStyle: MapRegionRevealStyle = MapRegionRevealStyle.BORDER_THEN_FILL,
     val startFrac: Float = 0.0f,
     val endFrac: Float = 1.0f,
     val isVisible: Boolean = true
@@ -176,6 +184,19 @@ data class MapTextLayer(
     val isVisible: Boolean = true
 )
 
+data class MapEducationalCard(
+    val id: String = UUID.randomUUID().toString(),
+    val title: String = "বাংলাদেশ · তথ্য কার্ড",
+    val bodyStats: String = "রাজধানী: ঢাকা · জনসংখ্যা: ১৭ কোটি+",
+    val lat: Float = 23.81f,
+    val lon: Float = 90.41f,
+    val attachToGeo: Boolean = false,
+    val colorHex: Long = 0xFFFFB300,
+    val startFrac: Float = 0.0f,
+    val endFrac: Float = 1.0f,
+    val isVisible: Boolean = true
+)
+
 data class UniversalMapConfig(
     val title: String = "বিশ্ব মানচিত্র অ্যানিমেশন",
     val subtitle: String = "ইতিহাস · ভূগোল · রুট স্টুডিও",
@@ -189,6 +210,12 @@ data class UniversalMapConfig(
     val showCoordinatesHud: Boolean = true,
     val showCompassRose: Boolean = true,
     val showScaleBar: Boolean = true,
+    val focusSpotlightDim: Boolean = false,
+    val showHistoricalYearHud: Boolean = false,
+    val startYear: Int = 1971,
+    val endYear: Int = 2026,
+    val yearPrefix: String = "",
+    val showLegendBox: Boolean = false,
     val keyframes: List<MapCameraKeyframe> = listOf(
         MapCameraKeyframe(
             id = "kf_start",
@@ -209,12 +236,14 @@ data class UniversalMapConfig(
             centerLon = 90.41f,
             zoom = 4.2f,
             rotationDeg = 0f,
-            tiltDeg = 14f,
-            easing = MapCameraEasing.CINEMA_FLIGHT
+            tiltDeg = 10f,
+            easing = MapCameraEasing.EASE_IN_OUT
         )
     ),
     val regions: List<MapRegionLayer> = emptyList(),
     val routes: List<MapRouteLayer> = emptyList(),
     val markers: List<MapMarkerLayer> = emptyList(),
-    val textLabels: List<MapTextLayer> = emptyList()
+    val textLabels: List<MapTextLayer> = emptyList(),
+    val educationalCards: List<MapEducationalCard> = emptyList()
 )
+

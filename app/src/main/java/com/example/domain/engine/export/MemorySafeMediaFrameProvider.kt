@@ -38,6 +38,8 @@ class MemorySafeMediaFrameProvider(
     private val imageLru = LinkedHashMap<String, CachedImageEntry>(8, 0.75f, true)
     private var currentImageCacheBytes = 0L
 
+    private val seqDecoderLru = LinkedHashMap<String, SequentialVideoFrameDecoder>(4, 0.75f, true)
+    private val failedSeqDecoders = mutableSetOf<String>()
     private val retrieverLru = LinkedHashMap<String, MediaMetadataRetriever>(4, 0.75f, true)
     private val sourceDurationsMs = mutableMapOf<String, Long>()
     private val lastVideoBucket = mutableMapOf<String, Long>()
@@ -113,9 +115,25 @@ class MemorySafeMediaFrameProvider(
 
         val stepMs = when {
             memoryProfile.tier == MemoryTier.CRITICAL -> 66L
-            fastMode -> 50L
-            else -> 33L
+            fastMode -> 33L
+            else -> 16L
         }
+        val decodeW = minOf(targetW, memoryProfile.maxDecodeEdgePx)
+        val decodeH = minOf(targetH, memoryProfile.maxDecodeEdgePx)
+
+        // Fast Path: Sequential hardware MediaCodec decoder (zero per-frame keyframe re-seek)
+        val seq = if (!chromaKeyEnabled && clip.id !in failedSeqDecoders) {
+            obtainSeqDecoder(clip.id, src.uriString, decodeW, decodeH)
+        } else null
+
+        if (seq != null) {
+            val seqBmp = seq.decodeFrameAt(remappedTimeMs)
+            if (seqBmp != null && !seqBmp.isRecycled) {
+                return seqBmp
+            }
+        }
+
+        // Reliable Fallback Path: MediaMetadataRetriever (for chroma-key or exotic streams)
         val mmr = obtainRetriever(clip.id, src.uriString) ?: return null
         val srcDur = sourceDurationsMs[clip.id]
         val clampedTime = if (srcDur != null && srcDur > 0L) {
@@ -129,9 +147,6 @@ class MemorySafeMediaFrameProvider(
         if (lastVideoBucket[cacheKey] == bucketMs && cached != null && !cached.isRecycled) {
             return cached
         }
-
-        val decodeW = minOf(targetW, memoryProfile.maxDecodeEdgePx)
-        val decodeH = minOf(targetH, memoryProfile.maxDecodeEdgePx)
 
         val raw = runCatching {
             if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
@@ -167,6 +182,21 @@ class MemorySafeMediaFrameProvider(
         lastVideoBucket[cacheKey] = bucketMs
         enforceVideoFrameCacheLimit(keepKey = cacheKey)
         return processed
+    }
+
+    private fun obtainSeqDecoder(clipId: String, uriString: String, decodeW: Int, decodeH: Int): SequentialVideoFrameDecoder? {
+        seqDecoderLru[clipId]?.let { return it }
+        enforceVideoRetrieverBudget(reserveOneSlot = true)
+        val dec = SequentialVideoFrameDecoder(context, uriString, decodeW, decodeH)
+        return if (dec.open()) {
+            if (dec.durationMs > 0L) sourceDurationsMs[clipId] = dec.durationMs
+            seqDecoderLru[clipId] = dec
+            dec
+        } else {
+            failedSeqDecoders.add(clipId)
+            dec.release()
+            null
+        }
     }
 
     fun buildBlurProxy(source: Bitmap, downFactor: Float): Bitmap {
@@ -262,6 +292,12 @@ class MemorySafeMediaFrameProvider(
 
     private fun enforceVideoRetrieverBudget(reserveOneSlot: Boolean = false) {
         val limit = (memoryProfile.maxOpenVideoRetrievers - if (reserveOneSlot) 1 else 0).coerceAtLeast(1)
+        val seqIter = seqDecoderLru.entries.iterator()
+        while (seqIter.hasNext() && seqDecoderLru.size > limit) {
+            val entry = seqIter.next()
+            runCatching { entry.value.release() }
+            seqIter.remove()
+        }
         val iter = retrieverLru.entries.iterator()
         while (iter.hasNext() && retrieverLru.size > limit) {
             val entry = iter.next()
@@ -292,6 +328,9 @@ class MemorySafeMediaFrameProvider(
 
         reusableBlurScratch?.let { if (!it.isRecycled) runCatching { it.recycle() } }
         reusableBlurScratch = null
+
+        seqDecoderLru.values.forEach { runCatching { it.release() } }
+        seqDecoderLru.clear()
 
         retrieverLru.values.forEach { runCatching { it.release() } }
         retrieverLru.clear()

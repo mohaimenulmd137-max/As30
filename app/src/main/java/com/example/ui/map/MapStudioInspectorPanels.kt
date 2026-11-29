@@ -3,10 +3,9 @@ package com.example.ui.map
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
-import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
-import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
+import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
@@ -16,20 +15,15 @@ import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Explore
-import androidx.compose.material.icons.filled.LocationOn
 import androidx.compose.material.icons.filled.Public
 import androidx.compose.material.icons.filled.Route
 import androidx.compose.material.icons.filled.Search
-import androidx.compose.material.icons.filled.TextFields
-import androidx.compose.material.icons.filled.Visibility
-import androidx.compose.material.icons.filled.VisibilityOff
 import androidx.compose.material3.Button
 import androidx.compose.material3.ButtonDefaults
 import androidx.compose.material3.FilterChip
@@ -40,14 +34,11 @@ import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.OutlinedButton
 import androidx.compose.material3.OutlinedTextField
 import androidx.compose.material3.OutlinedTextFieldDefaults
-import androidx.compose.material3.Slider
-import androidx.compose.material3.SliderDefaults
 import androidx.compose.material3.Surface
-import androidx.compose.material3.Switch
-import androidx.compose.material3.SwitchDefaults
 import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
@@ -56,22 +47,19 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.map.MapCameraEasing
 import com.example.domain.map.MapCameraKeyframe
 import com.example.domain.map.MapLatLon
-import com.example.domain.map.MapMarkerLayer
-import com.example.domain.map.MapMarkerType
 import com.example.domain.map.MapPresetCatalog
 import com.example.domain.map.MapPresetCategory
 import com.example.domain.map.MapProjectionMode
 import com.example.domain.map.MapRegionLayer
+import com.example.domain.map.MapRegionRevealStyle
 import com.example.domain.map.MapRouteLayer
 import com.example.domain.map.MapRouteStyle
 import com.example.domain.map.MapRouteTipIcon
-import com.example.domain.map.MapTextLayer
 import com.example.domain.map.MapThemeStyle
 import com.example.domain.map.UniversalMapConfig
 import com.example.domain.map.WorldCartographyData
@@ -82,16 +70,8 @@ import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioSurface
 import com.example.ui.theme.StudioSurfaceElevated
-import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
-import java.util.UUID
-
-private val mapColorSwatches = listOf(
-    0xFFFFB300L, 0xFF00E5FFL, 0xFF2CE59BL, 0xFFFF4D6DL,
-    0xFFF97316L, 0xFF38BDF8L, 0xFFA855F7L, 0xFFEF4444L,
-    0xFFFACC15L, 0xFFFFFFFFL
-)
 
 @Composable
 internal fun MapPresetsTab(
@@ -257,7 +237,7 @@ internal fun MapCameraTab(
             }
         }
 
-        // Camera Presets (Cinematic Zoom, Flyover, Orbit, Pan)
+        // Camera Presets (Strictly Smooth EASE_IN_OUT — no unwanted zoom-out!)
         Text(
             text = if (isBangla) "কুইক ক্যামেরা অ্যানিমেশন প্রিসেট" else "Camera Path Presets",
             style = MaterialTheme.typography.labelMedium,
@@ -273,7 +253,7 @@ internal fun MapCameraTab(
                             draft.copy(
                                 keyframes = listOf(
                                     MapCameraKeyframe("cz1", "দূর", 0f, liveLat, liveLon, 1.2f, 0f, 0f, MapCameraEasing.EASE_IN_OUT),
-                                    MapCameraKeyframe("cz2", "ফোকাস জুম", 0.85f, liveLat, liveLon, 5.4f, 0f, 18f, MapCameraEasing.CINEMA_FLIGHT)
+                                    MapCameraKeyframe("cz2", "ফোকাস জুম", 0.85f, liveLat, liveLon, 5.4f, 0f, 18f, MapCameraEasing.EASE_IN_OUT)
                                 )
                             )
                         )
@@ -306,7 +286,7 @@ internal fun MapCameraTab(
                             draft.copy(
                                 keyframes = listOf(
                                     MapCameraKeyframe("pan1", "বাম", 0f, liveLat, liveLon - 18f, 3.2f, -4f, 15f, MapCameraEasing.EASE_IN_OUT),
-                                    MapCameraKeyframe("pan2", "ডান প্যান", 1f, liveLat, liveLon + 18f, 3.4f, 4f, 20f, MapCameraEasing.CINEMA_FLIGHT)
+                                    MapCameraKeyframe("pan2", "ডান প্যান", 1f, liveLat, liveLon + 18f, 3.4f, 4f, 20f, MapCameraEasing.EASE_IN_OUT)
                                 )
                             )
                         )
@@ -316,14 +296,14 @@ internal fun MapCameraTab(
             }
         }
 
-        // Direct Camera Sliders + Save to Keyframe
+        // Direct Camera Sliders & Unlimited Duration (up to 60 min / 3600s)
         Surface(
             color = StudioSurface,
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, StudioBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
                 Text(
                     text = if (isBangla) "ক্যামেরা পজিশন, জুম, রোটেট ও টিল্ট" else "Camera Transform",
                     style = MaterialTheme.typography.labelMedium,
@@ -339,9 +319,45 @@ internal fun MapCameraTab(
                 MapCompactSlider("টিল্ট (3D Tilt)", liveTilt, 0f..60f, "${liveTilt.toInt()}°") {
                     onUpdateLiveView(liveLat, liveLon, liveZoom, liveRot, it)
                 }
-                MapCompactSlider("ডিউরেশন (Duration)", draft.durationMs / 1000f, 2f..30f, "${(draft.durationMs / 1000f).toInt()}s") {
+
+                val durSec = (draft.durationMs / 1000f).coerceIn(2f, 3600f)
+                val maxSliderSec = if (durSec > 300f) 3600f else 300f
+                MapCompactSlider(
+                    if (isBangla) "ডিউরেশন (Duration)" else "Duration",
+                    durSec,
+                    2f..maxSliderSec,
+                    formatMapSec(durSec)
+                ) {
                     onUpdateDraft(draft.copy(durationMs = (it * 1000L).toLong()))
                 }
+                // Instant duration presets & extend buttons (up to 60m)
+                LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    val quickDurs = listOf(
+                        8L to "8s", 15L to "15s", 30L to "30s", 60L to "1m",
+                        180L to "3m", 300L to "5m", 600L to "10m", 1800L to "30m"
+                    )
+                    items(quickDurs, key = { it.first }) { (sec, lbl) ->
+                        val targetMs = sec * 1000L
+                        FilterChip(
+                            selected = kotlin.math.abs(draft.durationMs - targetMs) < 900L,
+                            onClick = { onUpdateDraft(draft.copy(durationMs = targetMs)) },
+                            label = { Text(lbl, fontSize = 10.sp) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                    }
+                    item {
+                        FilterChip(
+                            selected = false,
+                            onClick = {
+                                val next = (draft.durationMs + 60_000L).coerceAtMost(3_600_000L)
+                                onUpdateDraft(draft.copy(durationMs = next))
+                            },
+                            label = { Text("+১মি", fontSize = 10.sp, color = EmeraldAudio) },
+                            modifier = Modifier.height(26.dp)
+                        )
+                    }
+                }
+
                 MapCompactSlider("স্পিড (Speed)", draft.speedMultiplier, 0.25f..2.5f, "%.2fx".format(draft.speedMultiplier)) {
                     onUpdateDraft(draft.copy(speedMultiplier = it))
                 }
@@ -370,7 +386,7 @@ internal fun MapCameraTab(
                         zoom = liveZoom,
                         rotationDeg = liveRot,
                         tiltDeg = liveTilt,
-                        easing = MapCameraEasing.CINEMA_FLIGHT
+                        easing = MapCameraEasing.EASE_IN_OUT
                     )
                     val merged = (draft.keyframes.filterNot { kotlin.math.abs(it.timeFraction - scrubFrac) < 0.04f } + newKf)
                         .sortedBy { it.timeFraction }
@@ -378,7 +394,7 @@ internal fun MapCameraTab(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = CyanPlayhead, contentColor = StudioObsidian),
                 shape = RoundedCornerShape(8.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.height(30.dp)
             ) {
                 Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
@@ -433,14 +449,53 @@ internal fun MapCameraTab(
             }
         }
 
-        // Display HUD Toggles
+        // Documentary & Educational HUD Toggles
         Surface(
             color = StudioSurface,
             shape = RoundedCornerShape(12.dp),
             border = BorderStroke(1.dp, StudioBorder),
             modifier = Modifier.fillMaxWidth()
         ) {
-            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
+            Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(3.dp)) {
+                Text(
+                    text = if (isBangla) "ডকুমেন্টারি ও শিক্ষামূলক HUD" else "Documentary & Educational HUD",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = EmeraldAudio,
+                    fontWeight = FontWeight.Bold
+                )
+                MapCompactSwitch(if (isBangla) "ফোকাস স্পটলাইট (বাকি বিশ্ব হালকা ডার্ক)" else "Focus Spotlight Dimming", draft.focusSpotlightDim) {
+                    onUpdateDraft(draft.copy(focusSpotlightDim = it))
+                }
+                MapCompactSwitch(if (isBangla) "রঙ পরিচিতি বক্স (Legend Box)" else "Auto Legend Box", draft.showLegendBox) {
+                    onUpdateDraft(draft.copy(showLegendBox = it))
+                }
+                MapCompactSwitch(if (isBangla) "ইতিহাস সাল কাউন্টার (Year HUD)" else "Historical Year Counter", draft.showHistoricalYearHud) {
+                    onUpdateDraft(draft.copy(showHistoricalYearHud = it))
+                }
+                if (draft.showHistoricalYearHud) {
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("শুরু সাল: ${draft.startYear}", fontSize = 11.sp, color = AmberDocumentary, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(onClick = { onUpdateDraft(draft.copy(startYear = draft.startYear - 50)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) { Text("-50", fontSize = 10.sp) }
+                            OutlinedButton(onClick = { onUpdateDraft(draft.copy(startYear = draft.startYear + 50)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) { Text("+50", fontSize = 10.sp) }
+                        }
+                    }
+                    Row(
+                        modifier = Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalAlignment = Alignment.CenterVertically
+                    ) {
+                        Text("শেষ সাল: ${draft.endYear}", fontSize = 11.sp, color = CyanPlayhead, fontWeight = FontWeight.Bold)
+                        Row(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                            OutlinedButton(onClick = { onUpdateDraft(draft.copy(endYear = draft.endYear - 50)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) { Text("-50", fontSize = 10.sp) }
+                            OutlinedButton(onClick = { onUpdateDraft(draft.copy(endYear = draft.endYear + 50)) }, contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp), modifier = Modifier.height(26.dp)) { Text("+50", fontSize = 10.sp) }
+                        }
+                    }
+                }
                 MapCompactSwitch(if (isBangla) "অক্ষাংশ/দ্রাঘিমাংশ গ্রিড" else "Lat/Lon Grid", draft.showGraticuleGrid) {
                     onUpdateDraft(draft.copy(showGraticuleGrid = it))
                 }
@@ -462,28 +517,54 @@ internal fun MapRegionsTab(
     onUpdateDraft: (UniversalMapConfig) -> Unit
 ) {
     var searchQuery by remember { mutableStateOf("") }
+    var filterCat by remember { mutableIntStateOf(0) } // 0=All, 1=BD Divs, 2=Countries, 3=Historical
+    val totalSec = (draft.durationMs / 1000f).coerceAtLeast(1f)
 
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Text(
-            text = if (isBangla) "দেশ, সীমান্ত অঙ্কন ও ঐতিহাসিক সাম্রাজ্য" else "Countries & Historical Empires",
+            text = if (isBangla) "দেশ, বাংলাদেশ বিভাগ, ও ঐতিহাসিক সাম্রাজ্য (${WorldCartographyData.selectableRegions.size}+)" else "Countries, Divisions & Empires (${WorldCartographyData.selectableRegions.size}+)",
             style = MaterialTheme.typography.labelLarge,
             color = AmberDocumentary,
             fontWeight = FontWeight.Bold
         )
+        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            val cats = listOf(
+                0 to (if (isBangla) "সব" else "All"),
+                1 to (if (isBangla) "বাংলাদেশ বিভাগ" else "BD Divisions"),
+                2 to (if (isBangla) "বিশ্বের দেশ" else "Countries"),
+                3 to (if (isBangla) "ঐতিহাসিক সাম্রাজ্য" else "Historical")
+            )
+            items(cats, key = { it.first }) { (idx, lbl) ->
+                FilterChip(
+                    selected = filterCat == idx,
+                    onClick = { filterCat = idx },
+                    label = { Text(lbl, fontSize = 10.sp) },
+                    modifier = Modifier.height(28.dp)
+                )
+            }
+        }
+
         OutlinedTextField(
             value = searchQuery,
             onValueChange = { searchQuery = it },
             leadingIcon = { Icon(Icons.Default.Search, null, tint = CyanPlayhead, modifier = Modifier.size(16.dp)) },
-            placeholder = { Text(if (isBangla) "দেশ বা সাম্রাজ্য খুঁজুন (উদা: বাংলাদেশ, মোঘল)..." else "Search country or empire...", fontSize = 12.sp) },
+            placeholder = { Text(if (isBangla) "দেশ, বিভাগ বা সাম্রাজ্য খুঁজুন (উদা: ঢাকা, ব্রাজিল, তুরস্ক)..." else "Search 175+ regions...", fontSize = 12.sp) },
             singleLine = true,
             colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
             modifier = Modifier.fillMaxWidth()
         )
 
-        val candidates = remember(searchQuery) {
-            WorldCartographyData.selectableRegions.filter {
-                searchQuery.isBlank() || it.nameBn.contains(searchQuery, true) || it.nameEn.contains(searchQuery, true)
-            }
+        val candidates = remember(searchQuery, filterCat) {
+            WorldCartographyData.selectableRegions.filter { reg ->
+                val catOk = when (filterCat) {
+                    1 -> reg.id.startsWith("div_") || reg.id == "bgd"
+                    2 -> !reg.isHistorical && !reg.id.startsWith("div_")
+                    3 -> reg.isHistorical
+                    else -> true
+                }
+                val qOk = searchQuery.isBlank() || reg.nameBn.contains(searchQuery, true) || reg.nameEn.contains(searchQuery, true)
+                catOk && qOk
+            }.take(30)
         }
         LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             items(candidates, key = { it.id }) { reg ->
@@ -498,7 +579,8 @@ internal fun MapRegionsTab(
                                 fillColorHex = if (reg.isHistorical) 0xFFD97706L else 0xFF10B981L,
                                 borderColorHex = 0xFFFFB300L,
                                 borderDrawAnimated = true,
-                                territoryExpansion = reg.isHistorical
+                                territoryExpansion = reg.isHistorical,
+                                revealStyle = if (reg.isHistorical) MapRegionRevealStyle.TERRITORY_EXPAND else MapRegionRevealStyle.BORDER_THEN_FILL
                             )
                             onUpdateDraft(draft.copy(regions = draft.regions + newReg))
                         }
@@ -510,6 +592,26 @@ internal fun MapRegionsTab(
                         labelColor = TextPrimary
                     )
                 )
+            }
+        }
+
+        if (draft.regions.size >= 2) {
+            OutlinedButton(
+                onClick = {
+                    val count = draft.regions.size
+                    val staggered = draft.regions.mapIndexed { idx, r ->
+                        val sf = (idx.toFloat() / count.toFloat()).coerceIn(0f, 0.9f)
+                        r.copy(startFrac = sf, endFrac = 1.0f)
+                    }
+                    onUpdateDraft(draft.copy(regions = staggered))
+                },
+                border = BorderStroke(1.dp, EmeraldAudio),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().height(32.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, null, tint = EmeraldAudio, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(if (isBangla) "ধাপে ধাপে সাজান (Auto-Stagger: ১ ➔ ২ ➔ ৩)" else "Auto-Stagger Regions Sequentially", fontSize = 11.sp, color = EmeraldAudio)
             }
         }
 
@@ -550,17 +652,31 @@ internal fun MapRegionsTab(
                         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
                         modifier = Modifier.fillMaxWidth()
                     )
+                    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                        items(MapRegionRevealStyle.entries, key = { it.name }) { rs ->
+                            FilterChip(
+                                selected = reg.revealStyle == rs,
+                                onClick = {
+                                    onUpdateDraft(draft.copy(regions = draft.regions.map {
+                                        if (it.id == reg.id) it.copy(revealStyle = rs, territoryExpansion = rs == MapRegionRevealStyle.TERRITORY_EXPAND) else it
+                                    }))
+                                },
+                                label = { Text(if (isBangla) rs.labelBn else rs.labelEn, fontSize = 10.sp) },
+                                modifier = Modifier.height(26.dp)
+                            )
+                        }
+                    }
                     MapColorSwatchRow(selectedHex = reg.fillColorHex) { hex ->
                         onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == reg.id) it.copy(fillColorHex = hex, borderColorHex = hex) else it }))
                     }
                     MapCompactSlider(if (isBangla) "রঙের স্বচ্ছতা" else "Opacity", reg.fillOpacity, 0.1f..0.85f, "${(reg.fillOpacity * 100).toInt()}%") { op ->
                         onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == reg.id) it.copy(fillOpacity = op) else it }))
                     }
-                    MapCompactSwitch(if (isBangla) "সীমান্ত অঙ্কন অ্যানিমেশন (Border Draw)" else "Animated Border Draw", reg.borderDrawAnimated) { b ->
-                        onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == reg.id) it.copy(borderDrawAnimated = b) else it }))
+                    MapCompactSlider(if (isBangla) "শুরু সময়" else "Start Time", reg.startFrac, 0f..0.95f, formatMapSec(reg.startFrac * totalSec)) { sf ->
+                        onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == reg.id) it.copy(startFrac = sf, endFrac = maxOf(sf + 0.05f, it.endFrac)) else it }))
                     }
-                    MapCompactSwitch(if (isBangla) "ভূখণ্ড সম্প্রসারণ (Territory Expansion)" else "Territory Expansion", reg.territoryExpansion) { ex ->
-                        onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == reg.id) it.copy(territoryExpansion = ex) else it }))
+                    MapCompactSlider(if (isBangla) "শেষ সময়" else "End Time", reg.endFrac, 0.05f..1f, formatMapSec(reg.endFrac * totalSec)) { ef ->
+                        onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == reg.id) it.copy(endFrac = maxOf(it.startFrac + 0.05f, ef)) else it }))
                     }
                 }
             }
@@ -576,6 +692,7 @@ internal fun MapRoutesTab(
     onSelectRouteForTap: (String) -> Unit,
     onUpdateDraft: (UniversalMapConfig) -> Unit
 ) {
+    val totalSec = (draft.durationMs / 1000f).coerceAtLeast(1f)
     Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
         Row(
             modifier = Modifier.fillMaxWidth(),
@@ -602,12 +719,33 @@ internal fun MapRoutesTab(
                 },
                 colors = ButtonDefaults.buttonColors(containerColor = CyanPlayhead, contentColor = StudioObsidian),
                 shape = RoundedCornerShape(8.dp),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
                 modifier = Modifier.height(30.dp)
             ) {
                 Icon(Icons.Default.Add, null, modifier = Modifier.size(14.dp))
                 Spacer(modifier = Modifier.width(3.dp))
                 Text(if (isBangla) "নতুন রুট" else "+ Route", fontSize = 11.sp, fontWeight = FontWeight.Bold)
+            }
+        }
+
+        if (draft.routes.size >= 2) {
+            OutlinedButton(
+                onClick = {
+                    val count = draft.routes.size
+                    val staggered = draft.routes.mapIndexed { idx, rt ->
+                        val sf = (idx.toFloat() / count.toFloat()).coerceIn(0f, 0.85f)
+                        val ef = ((idx + 1.2f) / count.toFloat()).coerceIn(sf + 0.1f, 1.0f)
+                        rt.copy(startFrac = sf, endFrac = ef)
+                    }
+                    onUpdateDraft(draft.copy(routes = staggered))
+                },
+                border = BorderStroke(1.dp, CyanPlayhead),
+                contentPadding = PaddingValues(horizontal = 10.dp, vertical = 4.dp),
+                modifier = Modifier.fillMaxWidth().height(32.dp)
+            ) {
+                Icon(Icons.Default.AutoAwesome, null, tint = CyanPlayhead, modifier = Modifier.size(14.dp))
+                Spacer(modifier = Modifier.width(5.dp))
+                Text(if (isBangla) "ধাপে ধাপে রুট চালান (Auto-Stagger)" else "Auto-Stagger Routes", fontSize = 11.sp, color = CyanPlayhead)
             }
         }
 
@@ -633,7 +771,7 @@ internal fun MapRoutesTab(
                         OutlinedButton(
                             onClick = { onSelectRouteForTap(rt.id) },
                             border = BorderStroke(1.dp, if (isTarget) AmberDocumentary else StudioBorder),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
+                            contentPadding = PaddingValues(horizontal = 8.dp, vertical = 2.dp),
                             modifier = Modifier.height(26.dp)
                         ) {
                             Text(if (isTarget) "ম্যাপে ট্যাপ চালু" else "ম্যাপে পয়েন্ট যোগ", fontSize = 9.sp, color = if (isTarget) AmberDocumentary else CyanPlayhead)
@@ -686,10 +824,10 @@ internal fun MapRoutesTab(
                         onUpdateDraft(draft.copy(routes = draft.routes.map { if (it.id == rt.id) it.copy(colorHex = hex) else it }))
                     }
 
-                    MapCompactSlider(if (isBangla) "শুরু সময়" else "Start", rt.startFrac, 0f..0.85f, "${(rt.startFrac * 100).toInt()}%") { sf ->
-                        onUpdateDraft(draft.copy(routes = draft.routes.map { if (it.id == rt.id) it.copy(startFrac = sf, endFrac = maxOf(sf + 0.1f, it.endFrac)) else it }))
+                    MapCompactSlider(if (isBangla) "শুরু সময়" else "Start", rt.startFrac, 0f..0.90f, formatMapSec(rt.startFrac * totalSec)) { sf ->
+                        onUpdateDraft(draft.copy(routes = draft.routes.map { if (it.id == rt.id) it.copy(startFrac = sf, endFrac = maxOf(sf + 0.08f, it.endFrac)) else it }))
                     }
-                    MapCompactSlider(if (isBangla) "শেষ সময়" else "End", rt.endFrac, 0.15f..1f, "${(rt.endFrac * 100).toInt()}%") { ef ->
+                    MapCompactSlider(if (isBangla) "শেষ সময়" else "End", rt.endFrac, 0.10f..1f, formatMapSec(rt.endFrac * totalSec)) { ef ->
                         onUpdateDraft(draft.copy(routes = draft.routes.map { if (it.id == rt.id) it.copy(endFrac = maxOf(it.startFrac + 0.08f, ef)) else it }))
                     }
                     if (rt.waypoints.size > 2) {
@@ -699,7 +837,7 @@ internal fun MapRoutesTab(
                             },
                             border = BorderStroke(1.dp, StudioBorder),
                             modifier = Modifier.fillMaxWidth().height(30.dp),
-                            contentPadding = androidx.compose.foundation.layout.PaddingValues(0.dp)
+                            contentPadding = PaddingValues(0.dp)
                         ) {
                             Text(if (isBangla) "শেষ ওয়েপয়েন্ট মুছুন" else "Remove Last Waypoint", fontSize = 10.sp, color = TextSecondary)
                         }
@@ -707,329 +845,5 @@ internal fun MapRoutesTab(
                 }
             }
         }
-    }
-}
-
-@Composable
-internal fun MapMarkersAndTextTab(
-    draft: UniversalMapConfig,
-    isBangla: Boolean,
-    onFocusCamera: (Float, Float) -> Unit,
-    onUpdateDraft: (UniversalMapConfig) -> Unit
-) {
-    var cityQuery by remember { mutableStateOf("") }
-    var selectedType by remember { mutableStateOf(MapMarkerType.PIN) }
-
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = if (isBangla) "শহর খুঁজুন, মার্কার, দুর্যোগ ও টেক্সট লেয়ার" else "Cities, Markers, Hazards & Labels",
-            style = MaterialTheme.typography.labelLarge,
-            color = EmeraldAudio,
-            fontWeight = FontWeight.Bold
-        )
-
-        // Marker Type selector (including Cyclone, Flood, Quake, Fire, Heatmap)
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(MapMarkerType.entries, key = { it.name }) { mt ->
-                FilterChip(
-                    selected = selectedType == mt,
-                    onClick = { selectedType = mt },
-                    label = { Text(if (isBangla) mt.labelBn else mt.labelEn, fontSize = 10.sp) },
-                    colors = FilterChipDefaults.filterChipColors(selectedContainerColor = EmeraldAudio, selectedLabelColor = StudioObsidian, labelColor = TextPrimary)
-                )
-            }
-        }
-
-        // City quick-search bar
-        OutlinedTextField(
-            value = cityQuery,
-            onValueChange = { cityQuery = it },
-            leadingIcon = { Icon(Icons.Default.Search, null, tint = CyanPlayhead, modifier = Modifier.size(16.dp)) },
-            placeholder = { Text(if (isBangla) "শহর খুঁজুন (যেমন: ঢাকা, ইস্তাম্বুল, কায়রো, টোকিও)..." else "Search city to add marker...", fontSize = 12.sp) },
-            singleLine = true,
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
-            modifier = Modifier.fillMaxWidth()
-        )
-        val matchedCities = remember(cityQuery) {
-            WorldCartographyData.searchableCities.filter {
-                cityQuery.isBlank() || it.nameBn.contains(cityQuery, true) || it.nameEn.contains(cityQuery, true) || it.countryBn.contains(cityQuery, true)
-            }.take(14)
-        }
-        LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            items(matchedCities, key = { it.id }) { city ->
-                FilterChip(
-                    selected = false,
-                    onClick = {
-                        val color = when (selectedType) {
-                            MapMarkerType.CYCLONE -> 0xFFF97316L
-                            MapMarkerType.FLOOD -> 0xFF38BDF8L
-                            MapMarkerType.EARTHQUAKE -> 0xFFFACC15L
-                            MapMarkerType.FIRE -> 0xFFFF3B30L
-                            MapMarkerType.HEATMAP_NODE -> 0xFFFF3B30L
-                            MapMarkerType.BATTLE_CLASH, MapMarkerType.ARMY_BASE -> 0xFFFF4D6DL
-                            else -> 0xFFFFB300L
-                        }
-                        val mk = MapMarkerLayer(
-                            label = if (isBangla) city.nameBn else city.nameEn,
-                            subtitle = city.countryBn,
-                            lat = city.lat,
-                            lon = city.lon,
-                            markerType = selectedType,
-                            colorHex = color,
-                            sizeScale = if (selectedType == MapMarkerType.HEATMAP_NODE || selectedType == MapMarkerType.CYCLONE) 1.35f else 1.0f
-                        )
-                        onUpdateDraft(draft.copy(markers = draft.markers + mk))
-                        onFocusCamera(city.lat, city.lon)
-                    },
-                    leadingIcon = { Icon(Icons.Default.LocationOn, null, modifier = Modifier.size(14.dp), tint = AmberDocumentary) },
-                    label = { Text("+ ${if (isBangla) city.nameBn else city.nameEn}", fontSize = 11.sp) }
-                )
-            }
-        }
-
-        // Markers List
-        draft.markers.forEach { mk ->
-            Surface(
-                color = StudioSurface,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, Color(mk.colorHex).copy(alpha = 0.5f)),
-                modifier = Modifier.fillMaxWidth()
-            ) {
-                Column(modifier = Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-                    Row(
-                        modifier = Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.SpaceBetween,
-                        verticalAlignment = Alignment.CenterVertically
-                    ) {
-                        Text("${mk.markerType.labelBn} · ${mk.label}", color = TextPrimary, fontWeight = FontWeight.Bold, fontSize = 12.sp)
-                        IconButton(
-                            onClick = { onUpdateDraft(draft.copy(markers = draft.markers.filterNot { it.id == mk.id })) },
-                            modifier = Modifier.size(28.dp)
-                        ) {
-                            Icon(Icons.Default.DeleteOutline, "Delete Marker", tint = Color(0xFFFF4D6D), modifier = Modifier.size(16.dp))
-                        }
-                    }
-                    OutlinedTextField(
-                        value = mk.label,
-                        onValueChange = { lbl ->
-                            onUpdateDraft(draft.copy(markers = draft.markers.map { if (it.id == mk.id) it.copy(label = lbl) else it }))
-                        },
-                        label = { Text(if (isBangla) "মার্কারের নাম" else "Label", fontSize = 10.sp) },
-                        singleLine = true,
-                        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
-                        modifier = Modifier.fillMaxWidth()
-                    )
-                    MapColorSwatchRow(selectedHex = mk.colorHex) { hex ->
-                        onUpdateDraft(draft.copy(markers = draft.markers.map { if (it.id == mk.id) it.copy(colorHex = hex) else it }))
-                    }
-                    MapCompactSlider(if (isBangla) "আকার (Size)" else "Size", mk.sizeScale, 0.6f..2.2f, "%.1fx".format(mk.sizeScale)) { sc ->
-                        onUpdateDraft(draft.copy(markers = draft.markers.map { if (it.id == mk.id) it.copy(sizeScale = sc) else it }))
-                    }
-                    MapCompactSwitch(if (isBangla) "স্থানাঙ্ক (Lat/Lon) দেখাও" else "Show Coordinates", mk.showCoordinates) { sc ->
-                        onUpdateDraft(draft.copy(markers = draft.markers.map { if (it.id == mk.id) it.copy(showCoordinates = sc) else it }))
-                    }
-                }
-            }
-        }
-
-        // Text Callouts Section
-        Row(
-            modifier = Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalAlignment = Alignment.CenterVertically
-        ) {
-            Text(
-                text = if (isBangla) "টেক্সট লেবেল ও কলআউট (${draft.textLabels.size})" else "Text Callouts (${draft.textLabels.size})",
-                style = MaterialTheme.typography.labelMedium,
-                color = AmberDocumentary,
-                fontWeight = FontWeight.Bold
-            )
-            OutlinedButton(
-                onClick = {
-                    val tx = MapTextLayer(text = if (isBangla) "নতুন নোট" else "Annotation", lat = 24f, lon = 90f)
-                    onUpdateDraft(draft.copy(textLabels = draft.textLabels + tx))
-                },
-                border = BorderStroke(1.dp, AmberDocumentary),
-                contentPadding = androidx.compose.foundation.layout.PaddingValues(horizontal = 8.dp, vertical = 2.dp),
-                modifier = Modifier.height(28.dp)
-            ) {
-                Icon(Icons.Default.TextFields, null, tint = AmberDocumentary, modifier = Modifier.size(13.dp))
-                Spacer(modifier = Modifier.width(4.dp))
-                Text(if (isBangla) "+ টেক্সট" else "+ Text", fontSize = 10.sp, color = AmberDocumentary)
-            }
-        }
-        draft.textLabels.forEach { tx ->
-            Row(
-                modifier = Modifier
-                    .fillMaxWidth()
-                    .clip(RoundedCornerShape(8.dp))
-                    .background(StudioSurfaceElevated)
-                    .border(1.dp, StudioBorder, RoundedCornerShape(8.dp))
-                    .padding(6.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp)
-            ) {
-                OutlinedTextField(
-                    value = tx.text,
-                    onValueChange = { next ->
-                        onUpdateDraft(draft.copy(textLabels = draft.textLabels.map { if (it.id == tx.id) it.copy(text = next) else it }))
-                    },
-                    singleLine = true,
-                    colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AmberDocumentary, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
-                    modifier = Modifier.weight(1f)
-                )
-                IconButton(
-                    onClick = { onUpdateDraft(draft.copy(textLabels = draft.textLabels.filterNot { it.id == tx.id })) },
-                    modifier = Modifier.size(28.dp)
-                ) {
-                    Icon(Icons.Default.DeleteOutline, "Delete Text", tint = Color(0xFFFF4D6D), modifier = Modifier.size(16.dp))
-                }
-            }
-        }
-    }
-}
-
-@Composable
-internal fun MapLayersTab(
-    draft: UniversalMapConfig,
-    isBangla: Boolean,
-    onUpdateDraft: (UniversalMapConfig) -> Unit
-) {
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Text(
-            text = if (isBangla) "সব ম্যাপ লেয়ার ও সময় নিয়ন্ত্রণ" else "All Map Layers & Timing",
-            style = MaterialTheme.typography.labelLarge,
-            color = AmberDocumentary,
-            fontWeight = FontWeight.Bold
-        )
-        if (draft.regions.isEmpty() && draft.routes.isEmpty() && draft.markers.isEmpty() && draft.textLabels.isEmpty()) {
-            Text(
-                text = if (isBangla) "এখনও কোনো লেয়ার যোগ করা হয়নি। প্রিসেট বা মার্কার/রুট ট্যাব থেকে লেয়ার যোগ করুন।" else "No layers yet. Add from Presets, Regions, Routes or Markers.",
-                color = TextSecondary,
-                style = MaterialTheme.typography.bodySmall
-            )
-        }
-        draft.regions.forEach { r ->
-            LayerToggleRow(
-                title = "অঞ্চল: ${r.customLabel.ifBlank { r.regionId }}",
-                isVisible = r.isVisible,
-                accent = Color(r.borderColorHex),
-                onToggleVis = { onUpdateDraft(draft.copy(regions = draft.regions.map { if (it.id == r.id) it.copy(isVisible = !it.isVisible) else it })) },
-                onDelete = { onUpdateDraft(draft.copy(regions = draft.regions.filterNot { it.id == r.id })) }
-            )
-        }
-        draft.routes.forEach { rt ->
-            LayerToggleRow(
-                title = "রুট: ${rt.name} (${(rt.startFrac * 100).toInt()}-${(rt.endFrac * 100).toInt()}%)",
-                isVisible = rt.isVisible,
-                accent = Color(rt.colorHex),
-                onToggleVis = { onUpdateDraft(draft.copy(routes = draft.routes.map { if (it.id == rt.id) it.copy(isVisible = !it.isVisible) else it })) },
-                onDelete = { onUpdateDraft(draft.copy(routes = draft.routes.filterNot { it.id == rt.id })) }
-            )
-        }
-        draft.markers.forEach { mk ->
-            LayerToggleRow(
-                title = "${mk.markerType.labelBn}: ${mk.label}",
-                isVisible = mk.isVisible,
-                accent = Color(mk.colorHex),
-                onToggleVis = { onUpdateDraft(draft.copy(markers = draft.markers.map { if (it.id == mk.id) it.copy(isVisible = !it.isVisible) else it })) },
-                onDelete = { onUpdateDraft(draft.copy(markers = draft.markers.filterNot { it.id == mk.id })) }
-            )
-        }
-        draft.textLabels.forEach { tx ->
-            LayerToggleRow(
-                title = "টেক্সট: ${tx.text}",
-                isVisible = tx.isVisible,
-                accent = Color(tx.colorHex),
-                onToggleVis = { onUpdateDraft(draft.copy(textLabels = draft.textLabels.map { if (it.id == tx.id) it.copy(isVisible = !it.isVisible) else it })) },
-                onDelete = { onUpdateDraft(draft.copy(textLabels = draft.textLabels.filterNot { it.id == tx.id })) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun LayerToggleRow(
-    title: String,
-    isVisible: Boolean,
-    accent: Color,
-    onToggleVis: () -> Unit,
-    onDelete: () -> Unit
-) {
-    Row(
-        modifier = Modifier
-            .fillMaxWidth()
-            .clip(RoundedCornerShape(8.dp))
-            .background(StudioSurface)
-            .border(1.dp, accent.copy(alpha = 0.4f), RoundedCornerShape(8.dp))
-            .padding(horizontal = 8.dp, vertical = 5.dp),
-        verticalAlignment = Alignment.CenterVertically,
-        horizontalArrangement = Arrangement.SpaceBetween
-    ) {
-        Box(modifier = Modifier.size(10.dp).clip(CircleShape).background(accent))
-        Spacer(modifier = Modifier.width(8.dp))
-        Text(title, color = if (isVisible) TextPrimary else TextMuted, fontSize = 11.sp, maxLines = 1, overflow = TextOverflow.Ellipsis, modifier = Modifier.weight(1f))
-        IconButton(onClick = onToggleVis, modifier = Modifier.size(28.dp)) {
-            Icon(if (isVisible) Icons.Default.Visibility else Icons.Default.VisibilityOff, "Visibility", tint = if (isVisible) CyanPlayhead else TextMuted, modifier = Modifier.size(16.dp))
-        }
-        IconButton(onClick = onDelete, modifier = Modifier.size(28.dp)) {
-            Icon(Icons.Default.DeleteOutline, "Delete Layer", tint = Color(0xFFFF4D6D), modifier = Modifier.size(16.dp))
-        }
-    }
-}
-
-@Composable
-private fun MapColorSwatchRow(selectedHex: Long, onSelect: (Long) -> Unit) {
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        items(mapColorSwatches) { hex ->
-            val sel = (hex and 0x00FFFFFFL) == (selectedHex and 0x00FFFFFFL)
-            Box(
-                modifier = Modifier
-                    .size(24.dp)
-                    .clip(CircleShape)
-                    .background(Color(hex))
-                    .border(if (sel) 2.5.dp else 1.dp, if (sel) Color.White else StudioBorder, CircleShape)
-                    .clickable { onSelect(hex) }
-            )
-        }
-    }
-}
-
-@Composable
-private fun MapCompactSlider(
-    label: String,
-    value: Float,
-    range: ClosedFloatingPointRange<Float>,
-    valueText: String,
-    onChange: (Float) -> Unit
-) {
-    Column(modifier = Modifier.fillMaxWidth()) {
-        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            Text(label, fontSize = 11.sp, color = TextSecondary)
-            Text(valueText, fontSize = 11.sp, color = AmberDocumentary, fontWeight = FontWeight.Bold)
-        }
-        Slider(
-            value = value.coerceIn(range.start, range.endInclusive),
-            onValueChange = onChange,
-            valueRange = range,
-            colors = SliderDefaults.colors(thumbColor = AmberDocumentary, activeTrackColor = AmberDocumentary, inactiveTrackColor = StudioObsidian),
-            modifier = Modifier.height(26.dp)
-        )
-    }
-}
-
-@Composable
-private fun MapCompactSwitch(label: String, checked: Boolean, onChange: (Boolean) -> Unit) {
-    Row(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.SpaceBetween,
-        verticalAlignment = Alignment.CenterVertically
-    ) {
-        Text(label, fontSize = 11.sp, color = TextPrimary)
-        Switch(
-            checked = checked,
-            onCheckedChange = onChange,
-            colors = SwitchDefaults.colors(checkedThumbColor = CyanPlayhead)
-        )
     }
 }

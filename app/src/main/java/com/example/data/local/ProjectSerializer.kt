@@ -782,6 +782,12 @@ object ProjectSerializer {
         put("showCoordinatesHud", mc.showCoordinatesHud)
         put("showCompassRose", mc.showCompassRose)
         put("showScaleBar", mc.showScaleBar)
+        put("focusSpotlightDim", mc.focusSpotlightDim)
+        put("showHistoricalYearHud", mc.showHistoricalYearHud)
+        put("startYear", mc.startYear)
+        put("endYear", mc.endYear)
+        put("yearPrefix", mc.yearPrefix)
+        put("showLegendBox", mc.showLegendBox)
         put("keyframes", JSONArray().apply {
             mc.keyframes.forEach { kf ->
                 put(JSONObject().apply {
@@ -808,6 +814,7 @@ object ProjectSerializer {
                     put("fillOpacity", r.fillOpacity.toDouble())
                     put("borderDrawAnimated", r.borderDrawAnimated)
                     put("territoryExpansion", r.territoryExpansion)
+                    put("revealStyle", r.revealStyle.name)
                     put("startFrac", r.startFrac.toDouble())
                     put("endFrac", r.endFrac.toDouble())
                     put("isVisible", r.isVisible)
@@ -873,6 +880,22 @@ object ProjectSerializer {
                 })
             }
         })
+        put("educationalCards", JSONArray().apply {
+            mc.educationalCards.forEach { ec ->
+                put(JSONObject().apply {
+                    put("id", ec.id)
+                    put("title", ec.title)
+                    put("bodyStats", ec.bodyStats)
+                    put("lat", ec.lat.toDouble())
+                    put("lon", ec.lon.toDouble())
+                    put("attachToGeo", ec.attachToGeo)
+                    put("colorHex", ec.colorHex)
+                    put("startFrac", ec.startFrac.toDouble())
+                    put("endFrac", ec.endFrac.toDouble())
+                    put("isVisible", ec.isVisible)
+                })
+            }
+        })
     }
 
     private fun universalMapFromJson(o: JSONObject): com.example.domain.map.UniversalMapConfig {
@@ -910,6 +933,8 @@ object ProjectSerializer {
                         fillOpacity = r.optDouble("fillOpacity", 0.42).toFloat(),
                         borderDrawAnimated = r.optBoolean("borderDrawAnimated", true),
                         territoryExpansion = r.optBoolean("territoryExpansion", false),
+                        revealStyle = com.example.domain.map.MapRegionRevealStyle.entries.firstOrNull { it.name == r.optString("revealStyle") }
+                            ?: com.example.domain.map.MapRegionRevealStyle.BORDER_THEN_FILL,
                         startFrac = r.optDouble("startFrac", 0.0).toFloat(),
                         endFrac = r.optDouble("endFrac", 1.0).toFloat(),
                         isVisible = r.optBoolean("isVisible", true)
@@ -991,6 +1016,26 @@ object ProjectSerializer {
                 )
             }
         }
+        val ecArr = o.optJSONArray("educationalCards") ?: JSONArray()
+        val ecs = buildList {
+            for (i in 0 until ecArr.length()) {
+                val c = ecArr.getJSONObject(i)
+                add(
+                    com.example.domain.map.MapEducationalCard(
+                        id = c.optString("id", "ec_$i"),
+                        title = c.optString("title", ""),
+                        bodyStats = c.optString("bodyStats", ""),
+                        lat = c.optDouble("lat", 23.81).toFloat(),
+                        lon = c.optDouble("lon", 90.41).toFloat(),
+                        attachToGeo = c.optBoolean("attachToGeo", false),
+                        colorHex = c.optLong("colorHex", 0xFFFFB300),
+                        startFrac = c.optDouble("startFrac", 0.0).toFloat(),
+                        endFrac = c.optDouble("endFrac", 1.0).toFloat(),
+                        isVisible = c.optBoolean("isVisible", true)
+                    )
+                )
+            }
+        }
         return com.example.domain.map.UniversalMapConfig(
             title = o.optString("title", "বিশ্ব মানচিত্র অ্যানিমেশন"),
             subtitle = o.optString("subtitle", ""),
@@ -1006,11 +1051,18 @@ object ProjectSerializer {
             showCoordinatesHud = o.optBoolean("showCoordinatesHud", true),
             showCompassRose = o.optBoolean("showCompassRose", true),
             showScaleBar = o.optBoolean("showScaleBar", true),
+            focusSpotlightDim = o.optBoolean("focusSpotlightDim", false),
+            showHistoricalYearHud = o.optBoolean("showHistoricalYearHud", false),
+            startYear = o.optInt("startYear", 1971),
+            endYear = o.optInt("endYear", 2026),
+            yearPrefix = o.optString("yearPrefix", ""),
+            showLegendBox = o.optBoolean("showLegendBox", false),
             keyframes = kfs,
             regions = regs,
             routes = rts,
             markers = mks,
-            textLabels = txs
+            textLabels = txs,
+            educationalCards = ecs
         )
     }
 }

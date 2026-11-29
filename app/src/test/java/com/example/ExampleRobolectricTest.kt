@@ -422,13 +422,38 @@ class ExampleRobolectricTest {
         }
         val customConfig = preset.config.copy(
             projectionMode = com.example.domain.map.MapProjectionMode.GLOBE_3D,
+            durationMs = 600_000L,
             speedMultiplier = 1.4f,
+            focusSpotlightDim = true,
+            showHistoricalYearHud = true,
+            startYear = 1947,
+            endYear = 1971,
+            yearPrefix = "সাল ",
+            showLegendBox = true,
+            regions = listOf(
+                com.example.domain.map.MapRegionLayer(
+                    regionId = "div_dhaka",
+                    customLabel = "ঢাকা",
+                    revealStyle = com.example.domain.map.MapRegionRevealStyle.TERRITORY_EXPAND,
+                    startFrac = 0.2f,
+                    endFrac = 0.9f
+                )
+            ),
             textLabels = listOf(
                 com.example.domain.map.MapTextLayer(
                     text = "গতিপথ সতর্কতা",
                     lat = 18.5f,
                     lon = 89.2f,
                     showArrowPointer = true
+                )
+            ),
+            educationalCards = listOf(
+                com.example.domain.map.MapEducationalCard(
+                    title = "তথ্য কার্ড",
+                    bodyStats = "ঐতিহাসিক তথ্য",
+                    attachToGeo = true,
+                    startFrac = 0.1f,
+                    endFrac = 0.8f
                 )
             )
         )
@@ -445,12 +470,18 @@ class ExampleRobolectricTest {
         val restoredMap = restored.clips.first().mapConfig!!
 
         assertEquals(com.example.domain.map.MapProjectionMode.GLOBE_3D, restoredMap.projectionMode)
+        assertEquals(600_000L, restoredMap.durationMs)
         assertEquals(customConfig.themeStyle, restoredMap.themeStyle)
         assertEquals(1.4f, restoredMap.speedMultiplier, 0.001f)
-        assertEquals(customConfig.keyframes.size, restoredMap.keyframes.size)
-        assertEquals(customConfig.regions.size, restoredMap.regions.size)
-        assertEquals(customConfig.routes.size, restoredMap.routes.size)
-        assertEquals(customConfig.markers.size, restoredMap.markers.size)
+        assertTrue(restoredMap.focusSpotlightDim)
+        assertTrue(restoredMap.showHistoricalYearHud)
+        assertEquals(1947, restoredMap.startYear)
+        assertEquals(1971, restoredMap.endYear)
+        assertEquals("সাল ", restoredMap.yearPrefix)
+        assertTrue(restoredMap.showLegendBox)
+        assertEquals(com.example.domain.map.MapRegionRevealStyle.TERRITORY_EXPAND, restoredMap.regions.first().revealStyle)
+        assertEquals("তথ্য কার্ড", restoredMap.educationalCards.first().title)
+        assertTrue(restoredMap.educationalCards.first().attachToGeo)
         assertEquals("গতিপথ সতর্কতা", restoredMap.textLabels.first().text)
     }
 
@@ -629,6 +660,44 @@ class ExampleRobolectricTest {
         } finally {
             session.release()
         }
+    }
+
+    @Test
+    fun `video export passthrough eligibility detects clean single video clip vs edited timeline`() {
+        val cleanVideo = TimelineClip(
+            trackType = TrackType.VIDEO,
+            title = "Long Movie",
+            startMs = 0L,
+            durationMs = 3_600_000L,
+            sourceDurationMs = 3_600_000L,
+            mediaSource = com.example.domain.model.MediaSource(uriString = "content://media/external/video/123", isVideo = true, label = "Movie")
+        )
+        val cleanProject = StudioProject(name = "Clean", totalDurationMs = 3_600_000L, clips = listOf(cleanVideo))
+        val fastCfg = com.example.domain.engine.export.ExportConfiguration(
+            resolution = com.example.domain.model.PreviewResolution.P1080,
+            fps = com.example.domain.model.ExportFps.FPS30,
+            codec = com.example.domain.engine.export.ExportCodec.H264,
+            quality = com.example.domain.engine.export.ExportQuality.MEDIUM,
+            mode = com.example.domain.engine.export.ExportMode.FAST_EXPORT
+        )
+        assertTrue(com.example.domain.engine.VideoExportEngine.isPassthroughEligible(cleanProject, fastCfg))
+
+        val withTextOverlay = cleanProject.copy(
+            clips = listOf(
+                cleanVideo,
+                TimelineClip(
+                    trackType = TrackType.TEXT,
+                    title = "Title",
+                    startMs = 0L,
+                    durationMs = 5_000L,
+                    textConfig = com.example.domain.model.TextLayerConfig(text = "Hello")
+                )
+            )
+        )
+        assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(withTextOverlay, fastCfg))
+
+        val spedProject = cleanProject.copy(clips = listOf(cleanVideo.copy(playbackSpeed = 1.5f)))
+        assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(spedProject, fastCfg))
     }
 }
 

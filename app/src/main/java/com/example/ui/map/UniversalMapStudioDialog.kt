@@ -12,12 +12,16 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.lazy.LazyRow
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.rememberScrollState
@@ -241,11 +245,16 @@ fun UniversalMapStudioDialog(
 
     Dialog(
         onDismissRequest = { if (!isExporting) onDismiss() },
-        properties = DialogProperties(usePlatformDefaultWidth = false)
+        properties = DialogProperties(
+            usePlatformDefaultWidth = false,
+            decorFitsSystemWindows = false
+        )
     ) {
         Surface(
             modifier = Modifier
                 .fillMaxSize()
+                .windowInsetsPadding(WindowInsets.safeDrawing)
+                .imePadding()
                 .padding(6.dp),
             color = StudioObsidian,
             shape = RoundedCornerShape(18.dp),
@@ -410,38 +419,77 @@ fun UniversalMapStudioDialog(
                         }
                     }
 
-                    // Keyframe Capture floating pill when camera was manually panned/zoomed
+                    // Keyframe Capture floating pills when camera was manually panned/zoomed (no auto zoom-out!)
                     if (manualCameraActive) {
-                        Surface(
-                            onClick = {
-                                val newKf = MapCameraKeyframe(
-                                    label = "Cam@${(scrubFrac * 100).toInt()}%",
-                                    timeFraction = scrubFrac,
-                                    centerLat = liveLat,
-                                    centerLon = liveLon,
-                                    zoom = liveZoom,
-                                    rotationDeg = liveRot,
-                                    tiltDeg = liveTilt,
-                                    easing = MapCameraEasing.CINEMA_FLIGHT
-                                )
-                                val merged = (draft.keyframes.filterNot { kotlin.math.abs(it.timeFraction - scrubFrac) < 0.04f } + newKf)
-                                    .sortedBy { it.timeFraction }
-                                commitDraft(draft.copy(keyframes = merged))
-                                manualCameraActive = false
-                            },
-                            color = AmberDocumentary,
-                            shape = RoundedCornerShape(10.dp),
+                        Row(
                             modifier = Modifier
                                 .align(Alignment.BottomCenter)
-                                .padding(bottom = 8.dp)
+                                .padding(horizontal = 8.dp, vertical = 8.dp),
+                            horizontalArrangement = Arrangement.spacedBy(6.dp)
                         ) {
-                            Text(
-                                text = if (isBangla) "এই ক্যামেরা ভিউ কী-ফ্রেমে সেভ করুন" else "Save Camera Keyframe",
-                                color = StudioObsidian,
-                                fontSize = 11.sp,
-                                fontWeight = FontWeight.ExtraBold,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
-                            )
+                            Surface(
+                                onClick = {
+                                    val newKf = MapCameraKeyframe(
+                                        label = "Cam@${(scrubFrac * 100).toInt()}%",
+                                        timeFraction = scrubFrac,
+                                        centerLat = liveLat,
+                                        centerLon = liveLon,
+                                        zoom = liveZoom,
+                                        rotationDeg = liveRot,
+                                        tiltDeg = liveTilt,
+                                        easing = MapCameraEasing.EASE_IN_OUT
+                                    )
+                                    val merged = (draft.keyframes.filterNot { kotlin.math.abs(it.timeFraction - scrubFrac) < 0.04f } + newKf)
+                                        .sortedBy { it.timeFraction }
+                                    commitDraft(draft.copy(keyframes = merged))
+                                    manualCameraActive = false
+                                },
+                                color = AmberDocumentary,
+                                shape = RoundedCornerShape(10.dp),
+                                modifier = Modifier.testTag("map_save_camera_keyframe_btn")
+                            ) {
+                                Text(
+                                    text = if (isBangla) "কী-ফ্রেমে সেভ করুন" else "Save Keyframe",
+                                    color = StudioObsidian,
+                                    fontSize = 11.sp,
+                                    fontWeight = FontWeight.ExtraBold,
+                                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                )
+                            }
+                            if (draft.keyframes.isNotEmpty()) {
+                                Surface(
+                                    onClick = {
+                                        val nearest = draft.keyframes.minByOrNull { kotlin.math.abs(it.timeFraction - scrubFrac) }
+                                        if (nearest != null) {
+                                            val updated = draft.keyframes.map { kf ->
+                                                if (kf.id == nearest.id) {
+                                                    kf.copy(
+                                                        centerLat = liveLat,
+                                                        centerLon = liveLon,
+                                                        zoom = liveZoom,
+                                                        rotationDeg = liveRot,
+                                                        tiltDeg = liveTilt,
+                                                        easing = MapCameraEasing.EASE_IN_OUT
+                                                    )
+                                                } else kf
+                                            }
+                                            commitDraft(draft.copy(keyframes = updated))
+                                            manualCameraActive = false
+                                        }
+                                    },
+                                    color = CyanPlayhead,
+                                    shape = RoundedCornerShape(10.dp),
+                                    modifier = Modifier.testTag("map_update_nearest_keyframe_btn")
+                                ) {
+                                    Text(
+                                        text = if (isBangla) "নিকটতম আপডেট" else "Update Nearest",
+                                        color = StudioObsidian,
+                                        fontSize = 11.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                                    )
+                                }
+                            }
                         }
                     }
                 }
@@ -522,8 +570,10 @@ fun UniversalMapStudioDialog(
                             }
                         }
 
+                        val curSec = (scrubFrac * draft.durationMs / 1000f)
+                        val totSec = (draft.durationMs / 1000L).toInt()
                         Text(
-                            text = "${"%.1f".format(scrubFrac * draft.durationMs / 1000f)}s / ${(draft.durationMs / 1000f).toInt()}s",
+                            text = "${formatMapSec(curSec)} / ${formatMapSec(totSec.toFloat())}",
                             fontSize = 10.sp,
                             color = TextSecondary
                         )

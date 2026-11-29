@@ -878,35 +878,45 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         existingClipId: String? = null
     ) {
         val proj = _project.value ?: return
+        val resolvedDur = mapConfig.durationMs.coerceIn(1_000L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+        val cleanMapConfig = if (mapConfig.durationMs == resolvedDur) mapConfig else mapConfig.copy(durationMs = resolvedDur)
+        val ensuredLayers = proj.trackLayers.map {
+            if (it.trackType == TrackType.GRAPHICS) it.copy(isVisible = true) else it
+        }
         val existing = existingClipId?.let { id -> proj.clips.firstOrNull { it.id == id && it.mapConfig != null } }
         if (existing != null) {
             val updated = proj.clips.map { clip ->
                 if (clip.id == existing.id) {
                     clip.copy(
-                        title = mapConfig.title.take(22).ifBlank { "ম্যাপ অ্যানিমেশন" },
-                        mapConfig = mapConfig
+                        title = cleanMapConfig.title.take(22).ifBlank { "ম্যাপ অ্যানিমেশন" },
+                        durationMs = resolvedDur,
+                        sourceDurationMs = 0L,
+                        mapConfig = cleanMapConfig
                     )
                 } else clip
             }
-            commitProject(proj.copy(clips = updated))
+            commitProject(proj.copy(trackLayers = ensuredLayers, clips = updated))
             _selectedClipId.value = existing.id
+            if (_playheadMs.value !in existing.startMs..(existing.startMs + resolvedDur - 80L).coerceAtLeast(existing.startMs)) {
+                seekTo(existing.startMs + minOf(resolvedDur / 4L, 800L))
+            }
         } else {
             val startAt = _playheadMs.value
-            val dur = mapConfig.durationMs.coerceIn(2_000L, 60_000L)
-            val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
+            val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + resolvedDur)
             val clip = TimelineClip(
                 trackType = TrackType.GRAPHICS,
                 laneIndex = lane,
-                title = mapConfig.title.take(22).ifBlank { "ম্যাপ অ্যানিমেশন" },
+                title = cleanMapConfig.title.take(22).ifBlank { "ম্যাপ অ্যানিমেশন" },
                 startMs = startAt,
-                durationMs = dur,
-                sourceDurationMs = dur,
+                durationMs = resolvedDur,
+                sourceDurationMs = 0L,
                 inAnimationId = "in_fade",
                 outAnimationId = "out_fade",
-                mapConfig = mapConfig
+                mapConfig = cleanMapConfig
             )
-            commitProject(proj.copy(clips = proj.clips + clip))
+            commitProject(proj.copy(trackLayers = ensuredLayers, clips = proj.clips + clip))
             _selectedClipId.value = clip.id
+            seekTo(startAt + minOf(resolvedDur / 4L, 800L))
         }
     }
 

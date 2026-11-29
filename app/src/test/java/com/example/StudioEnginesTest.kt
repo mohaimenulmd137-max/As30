@@ -653,6 +653,48 @@ class StudioEnginesTest {
         assertTrue("Expected sample size >= 4, got $sample48Mp", sample48Mp >= 4)
         assertEquals(0, sample48Mp and (sample48Mp - 1)) // Power of 2
     }
+
+    @Test
+    fun `world cartography includes 150+ countries, all 8 BD divisions, and 150+ searchable cities`() {
+        val regions = com.example.domain.map.WorldCartographyData.selectableRegions
+        val cities = com.example.domain.map.WorldCartographyData.searchableCities
+        assertTrue("Expected >= 150 selectable regions, got ${regions.size}", regions.size >= 150)
+        assertTrue("Expected >= 150 searchable cities, got ${cities.size}", cities.size >= 150)
+
+        val regionIds = regions.map { it.id }.toSet()
+        listOf("bgd", "div_dhaka", "div_ctg", "div_syl", "div_raj", "div_rng", "div_khl", "div_bar", "div_mym", "usa", "gbr", "jpn", "bra")
+            .forEach { id -> assertTrue("Missing region $id", id in regionIds) }
+    }
+
+    @Test
+    fun `ease in out and linear camera keyframes keep manual zoom exact without auto zoom-out dip`() {
+        val config = com.example.domain.map.UniversalMapConfig(
+            keyframes = listOf(
+                com.example.domain.map.MapCameraKeyframe("k1", "Start", 0f, 23.81f, 90.41f, 4.0f, 0f, 0f, com.example.domain.map.MapCameraEasing.EASE_IN_OUT),
+                com.example.domain.map.MapCameraKeyframe("k2", "End", 1f, 22.35f, 91.78f, 4.0f, 0f, 0f, com.example.domain.map.MapCameraEasing.EASE_IN_OUT)
+            )
+        )
+        val mid = com.example.domain.map.WorldCartographyData.evaluateCameraAt(config, 0.5f)
+        assertEquals(4.0f, mid.zoom, 0.001f)
+    }
+
+    @Test
+    fun `graphics and map clips with zero sourceDurationMs stretch cleanly up to 30 minutes`() {
+        val mapClip = TimelineClip(
+            trackType = TrackType.GRAPHICS,
+            title = "Map Clip",
+            startMs = 0L,
+            durationMs = 15_000L,
+            sourceDurationMs = 0L,
+            mapConfig = com.example.domain.map.UniversalMapConfig(durationMs = 600_000L)
+        )
+        val stretched = com.example.ui.editor.EditorViewModel.applyTrimToClip(
+            clip = mapClip,
+            newStartMs = 0L,
+            newDurationMs = 1_800_000L
+        )
+        assertEquals(1_800_000L, stretched.durationMs)
+    }
 }
 
 
