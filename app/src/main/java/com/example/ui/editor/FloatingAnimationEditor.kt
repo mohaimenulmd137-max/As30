@@ -14,13 +14,17 @@ import androidx.compose.foundation.layout.Column
 import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
+import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.offset
 import androidx.compose.foundation.layout.padding
+import androidx.compose.foundation.layout.safeDrawing
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
+import androidx.compose.foundation.layout.windowInsetsPadding
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -84,6 +88,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import androidx.compose.ui.window.DialogProperties
 import com.example.domain.model.AnimationCategory
 import com.example.domain.model.AnimationCategoryTab
 import com.example.domain.model.AnimationDirection
@@ -631,6 +636,8 @@ fun FloatingAnimationEditor(
         var txt by remember(req) { mutableStateOf("%.2f".format(req.initialValue)) }
         AlertDialog(
             onDismissRequest = { numericEdit = null },
+            properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = true),
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
             containerColor = StudioSurfaceElevated,
             title = { Text(req.title, color = AmberDocumentary, style = MaterialTheme.typography.titleSmall) },
             text = {
@@ -1307,6 +1314,8 @@ private fun CustomPresetsTabContent(
         var nextName by remember(target.id) { mutableStateOf(target.name) }
         AlertDialog(
             onDismissRequest = { renameTarget = null },
+            properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = true),
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
             containerColor = StudioSurfaceElevated,
             title = { Text(if (isBangla) "প্রিসেট রিনেম করুন" else "Rename Preset", color = AmberDocumentary) },
             text = {

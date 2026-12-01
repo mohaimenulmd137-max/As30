@@ -357,7 +357,7 @@ data class ComparisonGridConfig(
     val slots: List<ComparisonSlot> = emptyList()
 )
 
-// Investigative Documentary Desktop-Grade Tools
+// Investigative Documentary Desktop-Grade Tools & 28 Broadcast Styles
 enum class InvestigativeToolType(val labelBn: String, val labelEn: String) {
     NONE("সাধারণ", "Standard"),
     EVIDENCE_HIGHLIGHTER("নথি মার্কার হাইলাইট", "Evidence Highlighter"),
@@ -365,6 +365,222 @@ enum class InvestigativeToolType(val labelBn: String, val labelEn: String) {
     REDACTION_CENSOR("গোপনীয় ব্লার / সেন্সর", "Redaction Censor"),
     MAP_RADAR_ROUTE("ম্যাপ রাডার ও রুট", "Map Route & Radar"),
     STAT_YEAR_COUNTER("সাল / সংখ্যা কাউন্টার", "Stat / Year Counter")
+}
+
+enum class InvestigativeStyleCategory(val labelBn: String, val labelEn: String) {
+    ALL("সব (২৮)", "All (28)"),
+    DOCUMENTS("নথি ও ফরেনসিক", "Docs & Forensic"),
+    REDACTION("সেন্সর ও গোপন", "Redaction"),
+    NEWS_CYBER("সংবাদ ও সাইবার", "News & Cyber"),
+    FINANCE_RECON("অর্থ ও নজরদারি", "Finance & Recon"),
+    STATS_MAP("স্ট্যাট ও ম্যাপ", "Stats & Map")
+}
+
+enum class InvestigativeDocStyle(
+    val labelBn: String,
+    val labelEn: String,
+    val category: InvestigativeStyleCategory,
+    val mappedToolType: InvestigativeToolType,
+    val defaultBadge: String,
+    val defaultAccentHex: Long,
+    val defaultHeadlineBn: String,
+    val defaultBodyBn: String,
+    val defaultCitationBn: String,
+    val supportsCounter: Boolean = false
+) {
+    // 1..6 Documents & Forensics
+    CLASSIFIED_DOSSIER(
+        "গোপন ফাইল ডসিয়ার", "Classified Dossier",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "TOP SECRET", 0xFFFFB300,
+        "গোপন ফাইল নং-৪০২", "তদন্তে পাওয়া মূল তথ্য ও নথির অংশ এখানে হাইলাইট হবে", "আর্কাইভ সূত্র · ফাইল #৪০২"
+    ),
+    NEWSPAPER_CLIPPING_VINTAGE(
+        "সংবাদপত্র আর্কাইভ + লুপ", "Vintage Press Loupe",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.NEWSPAPER_LOUPE,
+        "ARCHIVE PRESS", 0xFFD97706,
+        "দৈনিক সংবাদ আর্কাইভ · ১৯৭৪", "ঐতিহাসিক প্রতিবেদন: অজানা সত্য উন্মোচিত হলো অনুসন্ধানী জরিপে", "আর্কাইভ পেপার · পৃষ্ঠা ১"
+    ),
+    CRIME_EVIDENCE_TAG(
+        "ক্রাইম এভিডেন্স ট্যাগ", "Crime Evidence Tag",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "EVIDENCE #A9", 0xFFFACC15,
+        "অপরাধ স্থলের আলামত", "ফরেনসিক পরীক্ষায় সংগৃহীত প্রমাণের বিবরণ ও সময়সূচি", "ক্রাইম ল্যাব · এক্সিবিট এ-৯"
+    ),
+    COURT_VERDICT_EXHIBIT(
+        "আদালতের এক্সিবিট নথি", "Court Verdict Exhibit",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "COURT EXHIBIT", 0xFFEAB308,
+        "বিচারিক নথি · রায় সংকলন", "শুনানির বিবরণী ও আদালতের পর্যবেক্ষণকৃত অংশ", "হাইকোর্ট নথি · কেস #১৮৪"
+    ),
+    AUTOPSY_FORENSIC_SLATE(
+        "ফরেনসিক ও ল্যাব রিপোর্ট", "Forensic Lab Slate",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "LAB VERIFIED", 0xFF2CE59B,
+        "ফরেনসিক বিশ্লেষণ রিপোর্ট", "ডিএনএ, ডিজিটাল ছাপ ও রাসায়নিক পরীক্ষার চূড়ান্ত ফল", "ল্যাবরেটরি রিপোর্ট · ডিএনএ-৭"
+    ),
+    DECLASSIFIED_MEMO(
+        "ফাঁস হওয়া সরকারি মেমো", "Declassified Memo",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.NEWSPAPER_LOUPE,
+        "DECLASSIFIED", 0xFF38BDF8,
+        "গোপনীয় দাপ্তরিক মেমো", "অবমুক্ত হওয়া অভ্যন্তরীণ বার্তা ও নীতিগত সিদ্ধান্তের সারাংশ", "রাষ্ট্রীয় আর্কাইভ · মেমো-১২"
+    ),
+
+    // 7..10 Redaction & Leak
+    BLACK_BAR_REDACTION(
+        "সিনেমাটিক ব্ল্যাক-বার সেন্সর", "Black-Bar Redaction",
+        InvestigativeStyleCategory.REDACTION, InvestigativeToolType.REDACTION_CENSOR,
+        "REDACTED", 0xFFFF4D6D,
+        "পরিচয় গোপন রাখা হয়েছে", "আইনি নিরাপত্তার স্বার্থে সংশ্লিষ্ট নাম ও ঠিকানা ঢেকে দেওয়া হলো", "গোপনীয়তা ধারা · সেকশন ৪"
+    ),
+    GLITCH_IDENTITY_SCRAMBLE(
+        "গ্লিচ আইডেন্টিটি মাস্ক", "Glitch Identity Mask",
+        InvestigativeStyleCategory.REDACTION, InvestigativeToolType.REDACTION_CENSOR,
+        "HIDDEN ID", 0xFF00E5FF,
+        "অজ্ঞাতনামা সূত্র · ডসিয়ার", "ডিজিটাল গ্লিচ ফিল্টারে গোপন সোর্সের পরিচয় সুরক্ষিত", "অ্যানোনিমাস সোর্স · ভেরিফায়েড"
+    ),
+    PIXEL_MOSAIC_BLUR(
+        "পিক্সেল মোজাইক ব্লার", "Pixel Mosaic Blur",
+        InvestigativeStyleCategory.REDACTION, InvestigativeToolType.REDACTION_CENSOR,
+        "BLURRED PROOF", 0xFFF59E0B,
+        "সংবেদনশীল প্রমাণ আচ্ছাদিত", "পিক্সেল মোজাইক লেয়ারের মাধ্যমে স্পর্শকাতর তথ্য আড়াল", "প্রাইভেসি শিল্ড · লেভেল ৩"
+    ),
+    WHISTLEBLOWER_ENCRYPTED(
+        "এনক্রিপ্টেড হুইসেলব্লোয়ার", "Whistleblower Vault",
+        InvestigativeStyleCategory.REDACTION, InvestigativeToolType.REDACTION_CENSOR,
+        "PGP ENCRYPTED", 0xFF10B981,
+        "এনক্রিপ্টেড সূত্রের জবানবন্দি", "গোপন ভল্ট থেকে ডিক্রিপ্ট করা গুরুত্বপূর্ণ তথ্য", "এনক্রিপশন কী · SHA-256"
+    ),
+
+    // 11..15 News & Digital Cyber Leaks
+    BREAKING_NEWS_TICKER(
+        "ব্রেকিং নিউজ ফ্ল্যাশ কার্ড", "Breaking News Card",
+        InvestigativeStyleCategory.NEWS_CYBER, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "LIVE · BREAKING", 0xFFEF4444,
+        "ব্রেকিং অনুসন্ধান · বিশেষ প্রতিবেদন", "সরাসরি সংগৃহীত নতুন তথ্য ও সরেজমিন প্রতিবেদন", "নিউজ ডেস্ক · লাইভ আপডেট"
+    ),
+    LEAKED_CHAT_MESSAGE(
+        "ফাঁস হওয়া চ্যাট মেসেজ", "Leaked Chat Evidence",
+        InvestigativeStyleCategory.NEWS_CYBER, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "LEAKED CHAT", 0xFF22C55E,
+        "গোপন কথোপকথন লগ", "\"অপারেশন আজ রাতেই সম্পন্ন হবে — সমস্ত ফাইল সরিয়ে ফেলো\"", "চ্যাট ফরেনসিক · রাত ১১:৪২"
+    ),
+    TERMINAL_CYBER_BREACH(
+        "সাইবার হ্যাক টার্মিনাল", "Cyber Breach Terminal",
+        InvestigativeStyleCategory.NEWS_CYBER, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "ROOT BREACH", 0xFF00E5FF,
+        "সার্ভার লগ ও ডেটা ফাঁস", "অবৈধ অনুপ্রবেশের IP ট্রেস ও ডিক্রিপ্টেড পেলোড বিশ্লেষণ", "সাইবার সিকিউরিটি লগ · পোর্ট ৪৪৩"
+    ),
+    SOCIAL_POST_EVIDENCE(
+        "সোশ্যাল মিডিয়া আর্কাইভ", "Social Post Archive",
+        InvestigativeStyleCategory.NEWS_CYBER, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "ARCHIVED POST", 0xFF3B82F6,
+        "@investigative_archive · ভেরিফায়েড", "মুছে ফেলা পোস্টের টাইমস্ট্যাম্পসহ সংরক্ষিত স্ক্রিনশট প্রমাণ", "ওসিন্ট আর্কাইভ · ২০২৫"
+    ),
+    CCTV_SURVEILLANCE_HUD(
+        "সিসিটিভি নজরদারি ফুটেজ", "CCTV Surveillance HUD",
+        InvestigativeStyleCategory.NEWS_CYBER, InvestigativeToolType.NEWSPAPER_LOUPE,
+        "REC ● CAM-04", 0xFFEF4444,
+        "নজরদারি ক্যামেরা · রাত ০২:১৪", "সন্দেহভাজনের গতিবিধি ও সময়সীমা ফ্রেম-বাই-ফ্রেম চিহ্নিত", "সিসিটিভি সার্ভার · গেট-০৪"
+    ),
+
+    // 16..20 Finance, Crime Trail & Reconnaissance
+    MONEY_TRAIL_LEDGER(
+        "অর্থপাচার ও ব্যাংক লেজার", "Money Trail Ledger",
+        InvestigativeStyleCategory.FINANCE_RECON, InvestigativeToolType.STAT_YEAR_COUNTER,
+        "AUDIT TRAIL", 0xFF10B981,
+        "অবৈধ অর্থ স্থানান্তর ট্র্যাক", "শেল কোম্পানির মাধ্যমে পাচার হওয়া অর্থের হিসাব", "অডিট ব্যুরো · অফশোর অ্যাকাউন্ট",
+        supportsCounter = true
+    ),
+    BIOMETRIC_TARGET_RETICLE(
+        "বায়োমেট্রিক টার্গেট রাডার", "Biometric Target",
+        InvestigativeStyleCategory.FINANCE_RECON, InvestigativeToolType.NEWSPAPER_LOUPE,
+        "MATCH 98%", 0xFF00E5FF,
+        "ফেসিয়াল ও বায়োমেট্রিক ম্যাচ", "ডাটাবেসের সাথে সন্দেহভাজনের মুখাবয়ব ও ছাপ যাচাই সম্পন্ন", "বায়োমেট্রিক স্ক্যান · আইডি-৭৭"
+    ),
+    PASSPORT_BORDER_ENTRY(
+        "পাসপোর্ট ও বর্ডার এন্ট্রি", "Passport & Border",
+        InvestigativeStyleCategory.FINANCE_RECON, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "IMMIGRATION", 0xFF60A5FA,
+        "ইমিগ্রেশন প্রস্থান রেকর্ড", "আন্তর্জাতিক বন্দর দিয়ে পারাপার ও ভ্রমণের সময়সূচি", "বর্ডার কন্ট্রোল · ফ্লাইট BG-201"
+    ),
+    PHONE_CALL_CDR_LOG(
+        "কল রেকর্ড (CDR) ট্র্যাক", "Call Record (CDR)",
+        InvestigativeStyleCategory.FINANCE_RECON, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "CDR TRACE", 0xFFA855F7,
+        "মোবাইল টাওয়ার ও কল লগ", "ঘটনার সময়কার লোকেশন সেল ও কল ডিউরেশন বিশ্লেষণ", "টেলিকম ট্র্যাক · টাওয়ার বিটিএস-০৯"
+    ),
+    SATELLITE_RECON_SLATE(
+        "স্যাটেলাইট ও ড্রোন ফ্রেম", "Satellite Recon HUD",
+        InvestigativeStyleCategory.FINANCE_RECON, InvestigativeToolType.NEWSPAPER_LOUPE,
+        "SAT-RECON 4K", 0xFF00E5FF,
+        "কৃত্রিম উপগ্রহ পর্যবেক্ষণ", "উচ্চ-রেজুলেশন স্যাটেলাইট ইমেজ ও স্থাপনার পরিবর্তন", "কক্ষপথ ট্র্যাক · ২৩.৮১° N"
+    ),
+
+    // 21..28 Stats, History, Audio & Map Pro
+    VOX_GLASS_STAT_CARD(
+        "ভক্স (Vox) গ্লাস স্ট্যাট কার্ড", "Vox Glass Stat Card",
+        InvestigativeStyleCategory.STATS_MAP, InvestigativeToolType.STAT_YEAR_COUNTER,
+        "KEY METRIC", 0xFFFFB300,
+        "ঐতিহাসিক ও পরিসংখ্যানগত লাফ", "সময়কাল বা সংখ্যার সূচকীয় পরিবর্তন এক নজরে", "ডেটা জার্নালিজম · ভক্স স্টাইল",
+        supportsCounter = true
+    ),
+    HISTORICAL_CHRONICLE_SCROLL(
+        "ঐতিহাসিক ক্রনিকল প্লেট", "Historical Chronicle",
+        InvestigativeStyleCategory.STATS_MAP, InvestigativeToolType.STAT_YEAR_COUNTER,
+        "CHRONICLE", 0xFFD97706,
+        "ইতিহাসের কালপঞ্জি", "গুরুত্বপূর্ণ ঐতিহাসিক যুগ ও সাল পরিক্রমা", "ইতিহাস আর্কাইভ · খণ্ড-৩",
+        supportsCounter = true
+    ),
+    FLIGHT_BLACKBOX_TELEMETRY(
+        "ব্ল্যাকবক্স ও ফ্লাইট টেলিমেট্রি", "Flight Blackbox",
+        InvestigativeStyleCategory.STATS_MAP, InvestigativeToolType.STAT_YEAR_COUNTER,
+        "FDR TELEMETRY", 0xFFF97316,
+        "ব্ল্যাকবক্স ফ্লাইট ডেটা", "উচ্চতা, গতি ও ককপিট শেষ মুহূর্তের সিগন্যাল লগ", "অ্যাভিয়েশন লগ · ৩৫,০০০ ফিট",
+        supportsCounter = true
+    ),
+    POLL_SURVEY_THERMOMETER(
+        "জরিপ ও শতাংশ মিটার", "Poll Survey Meter",
+        InvestigativeStyleCategory.STATS_MAP, InvestigativeToolType.STAT_YEAR_COUNTER,
+        "SURVEY %", 0xFF06B6D4,
+        "জনমত ও তদন্ত জরিপ", "নমুনা বিশ্লেষণে প্রাপ্ত চূড়ান্ত শতাংশ হার", "জাতীয় জরিপ · নমুনা ১০,০০০+",
+        supportsCounter = true
+    ),
+    INTERROGATION_AUDIO_CARD(
+        "জবানবন্দি অডিও ওয়েভ", "Interrogation Audio",
+        InvestigativeStyleCategory.DOCUMENTS, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "TAPE #07", 0xFFF43F5E,
+        "গোপন অডিও রেকর্ডিং প্রতিলিপি", "\"সাক্ষীর সরাসরি জবানবন্দিতে পুরো পরিকল্পনার বিবরণ\"", "অডিও টেপ · ০৪:১৮ মিনিট"
+    ),
+    CHAPTER_DOSSIER_TITLE(
+        "সিনেমা চ্যাপ্টার কার্ড", "Cinema Chapter Card",
+        InvestigativeStyleCategory.STATS_MAP, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "CHAPTER 01", 0xFFFFB300,
+        "পর্ব ০১: নেপথ্যের অধ্যায়", "অনুসন্ধানী প্রামাণ্যচিত্রের মূল সূচনা ও প্রেক্ষাপট", "প্রামাণ্যচিত্র সিরিজ"
+    ),
+    SATELLITE_MAP_RADAR_PRO(
+        "অ্যাডভান্সড ম্যাপ রাডার প্রো", "Map Radar Pro",
+        InvestigativeStyleCategory.STATS_MAP, InvestigativeToolType.MAP_RADAR_ROUTE,
+        "RADAR ACTIVE", 0xFF00E5FF,
+        "অপারেশন রুট ও রাডার ট্র্যাক", "কৌশলগত পথ ও দূরত্বের সরাসরি ভৌগোলিক অ্যানিমেশন", "জিপিএস টেলিমেট্রি"
+    ),
+    BIO_PROFILE_SUSPECT_CARD(
+        "সন্দেহভাজন প্রোফাইল কার্ড", "Suspect Profile Card",
+        InvestigativeStyleCategory.FINANCE_RECON, InvestigativeToolType.EVIDENCE_HIGHLIGHTER,
+        "PERSON OF INTEREST", 0xFFF472B6,
+        "প্রধান চরিত্র / সন্দেহভাজন ডসিয়ার", "পরিচিতি, ভূমিকা এবং মামলার সাথে সরাসরি যোগসূত্র", "প্রোফাইল আইডি · POI-01"
+    );
+
+    companion object {
+        fun defaultForTool(toolType: InvestigativeToolType): InvestigativeDocStyle = when (toolType) {
+            InvestigativeToolType.EVIDENCE_HIGHLIGHTER -> CLASSIFIED_DOSSIER
+            InvestigativeToolType.NEWSPAPER_LOUPE -> NEWSPAPER_CLIPPING_VINTAGE
+            InvestigativeToolType.REDACTION_CENSOR -> BLACK_BAR_REDACTION
+            InvestigativeToolType.MAP_RADAR_ROUTE -> SATELLITE_MAP_RADAR_PRO
+            InvestigativeToolType.STAT_YEAR_COUNTER -> VOX_GLASS_STAT_CARD
+            InvestigativeToolType.NONE -> CLASSIFIED_DOSSIER
+        }
+    }
 }
 
 enum class MapRadarStyle(
@@ -383,6 +599,9 @@ enum class MapRadarStyle(
 
 data class InvestigativeDocConfig(
     val toolType: InvestigativeToolType = InvestigativeToolType.NONE,
+    val stylePreset: InvestigativeDocStyle = InvestigativeDocStyle.CLASSIFIED_DOSSIER,
+    val badgeTag: String = "TOP SECRET",
+    val sourceCitation: String = "আর্কাইভ সূত্র · ফাইল #৪০২",
     val headline: String = "গোপন নথি · ১৯৭১",
     val bodyText: String = "তদন্তে পাওয়া মূল তথ্য এখানে হাইলাইট হবে",
     val pointALabel: String = "ঢাকা",

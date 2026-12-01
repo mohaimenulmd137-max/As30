@@ -22,6 +22,7 @@ import com.example.domain.model.ClipAnimationProfile
 import com.example.domain.model.ComparisonChartConfig
 import com.example.domain.model.ExportFps
 import com.example.domain.model.InvestigativeDocConfig
+import com.example.domain.model.InvestigativeDocStyle
 import com.example.domain.model.InvestigativeToolType
 import com.example.domain.model.Keyframe
 import com.example.domain.model.KeyframeEasing
@@ -784,47 +785,55 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun addInvestigativeClip(toolType: InvestigativeToolType) {
+        val style = InvestigativeDocStyle.defaultForTool(toolType)
+        addInvestigativeClipWithStyle(style, overrideToolType = toolType)
+    }
+
+    fun addInvestigativeClipWithStyle(
+        style: InvestigativeDocStyle,
+        overrideToolType: InvestigativeToolType? = null
+    ) {
         val proj = _project.value ?: return
-        val defaultConfig = when (toolType) {
-            InvestigativeToolType.EVIDENCE_HIGHLIGHTER -> InvestigativeDocConfig(
-                toolType = toolType,
-                headline = "গোপন ফাইল নং-৪০২",
-                bodyText = "প্রাথমিক তদন্তে দেখা গেছে এই লেনদেনের পেছনে বড় সিন্ডিকেট জড়িত ছিল"
-            )
-            InvestigativeToolType.NEWSPAPER_LOUPE -> InvestigativeDocConfig(
-                toolType = toolType,
-                headline = "দৈনিক সংবাদ আর্কাইভ · ১৯৭৪",
-                bodyText = "ঐতিহাসিক প্রতিবেদন: অজানা সত্য উন্মোচিত হলো অনুসন্ধানী জরিপে"
-            )
-            InvestigativeToolType.REDACTION_CENSOR -> InvestigativeDocConfig(
-                toolType = toolType,
-                headline = "CLASSIFIED · TOP SECRET",
-                bodyText = "সংশ্লিষ্ট ব্যক্তির পরিচয় গোপন রাখা হয়েছে"
-            )
-            InvestigativeToolType.MAP_RADAR_ROUTE -> InvestigativeDocConfig(
-                toolType = toolType,
-                headline = "অপারেশন রুট ও রাডার ট্র্যাক",
-                pointALabel = "ঢাকা",
-                pointBLabel = "চট্টগ্রাম"
-            )
-            InvestigativeToolType.STAT_YEAR_COUNTER -> InvestigativeDocConfig(
-                toolType = toolType,
-                headline = "সময়কাল পরিবর্তন",
-                bodyText = "ঐতিহাসিক সময়ের ব্যবধান",
-                counterStart = 1952,
-                counterEnd = 2026,
-                counterPrefix = "",
-                counterSuffix = " সাল"
-            )
-            InvestigativeToolType.NONE -> InvestigativeDocConfig(toolType = InvestigativeToolType.EVIDENCE_HIGHLIGHTER)
-        }
+        val effectiveTool = overrideToolType ?: style.mappedToolType
+        val isCounter = style.supportsCounter || effectiveTool == InvestigativeToolType.STAT_YEAR_COUNTER
+        val defaultConfig = InvestigativeDocConfig(
+            toolType = if (effectiveTool == InvestigativeToolType.NONE) InvestigativeToolType.EVIDENCE_HIGHLIGHTER else effectiveTool,
+            stylePreset = style,
+            badgeTag = style.defaultBadge,
+            sourceCitation = style.defaultCitationBn,
+            headline = style.defaultHeadlineBn,
+            bodyText = style.defaultBodyBn,
+            pointALabel = "ঢাকা",
+            pointBLabel = "চট্টগ্রাম",
+            counterStart = when (style) {
+                InvestigativeDocStyle.POLL_SURVEY_THERMOMETER -> 0
+                InvestigativeDocStyle.MONEY_TRAIL_LEDGER -> 10
+                InvestigativeDocStyle.FLIGHT_BLACKBOX_TELEMETRY -> 35000
+                else -> 1952
+            },
+            counterEnd = when (style) {
+                InvestigativeDocStyle.POLL_SURVEY_THERMOMETER -> 87
+                InvestigativeDocStyle.MONEY_TRAIL_LEDGER -> 450
+                InvestigativeDocStyle.FLIGHT_BLACKBOX_TELEMETRY -> 1200
+                else -> 2026
+            },
+            counterPrefix = if (style == InvestigativeDocStyle.MONEY_TRAIL_LEDGER) "৳" else "",
+            counterSuffix = when {
+                style == InvestigativeDocStyle.POLL_SURVEY_THERMOMETER -> "%"
+                style == InvestigativeDocStyle.MONEY_TRAIL_LEDGER -> " কোটি"
+                style == InvestigativeDocStyle.FLIGHT_BLACKBOX_TELEMETRY -> " ft"
+                isCounter -> " সাল"
+                else -> ""
+            },
+            accentHex = style.defaultAccentHex
+        )
         val startAt = _playheadMs.value
         val dur = 5_500L
         val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
         val clip = TimelineClip(
             trackType = TrackType.GRAPHICS,
             laneIndex = lane,
-            title = toolType.labelBn.take(20),
+            title = style.labelBn.take(20),
             startMs = startAt,
             durationMs = dur,
             inAnimationId = "in_cinema_reveal",
@@ -834,6 +843,21 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         )
         commitProject(proj.copy(clips = proj.clips + clip))
         _selectedClipId.value = clip.id
+    }
+
+    fun applyInvestigativeStyleToClip(clipId: String, style: InvestigativeDocStyle) {
+        updateClip(clipId) { clip ->
+            val current = clip.investigativeConfig ?: return@updateClip clip
+            clip.copy(
+                title = style.labelBn.take(20),
+                investigativeConfig = current.copy(
+                    toolType = style.mappedToolType,
+                    stylePreset = style,
+                    badgeTag = style.defaultBadge,
+                    accentHex = style.defaultAccentHex
+                )
+            )
+        }
     }
 
     fun applyTransitionToAllClips(

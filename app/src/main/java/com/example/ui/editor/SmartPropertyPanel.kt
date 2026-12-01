@@ -90,6 +90,7 @@ import com.example.domain.model.AnimationCategory
 import com.example.domain.model.BlendModeOption
 import com.example.domain.model.BorderConfig
 import com.example.domain.model.BorderShapeStyle
+import com.example.domain.model.InvestigativeDocStyle
 import com.example.domain.model.InvestigativeToolType
 import com.example.domain.model.LowerThirdTemplate
 import com.example.domain.model.MaskShape
@@ -334,6 +335,8 @@ fun ExpandableInspectorSheet(
     onSwitchSection: (ProToolSection) -> Unit = {},
     onAddChart: (Int) -> Unit,
     onAddInvestigativeTool: (InvestigativeToolType) -> Unit,
+    onAddInvestigativeStyle: (InvestigativeDocStyle) -> Unit = {},
+    onApplyInvestigativeStyle: (String, InvestigativeDocStyle) -> Unit = { _, _ -> },
     onOpenChartStudio: () -> Unit = {},
     onOpenMapStudio: () -> Unit = {},
     onPickAudioFile: () -> Unit,
@@ -549,6 +552,8 @@ fun ExpandableInspectorSheet(
                         isBangla = isBangla,
                         onAddChart = onAddChart,
                         onAddInvestigativeTool = onAddInvestigativeTool,
+                        onAddInvestigativeStyle = onAddInvestigativeStyle,
+                        onApplyInvestigativeStyle = onApplyInvestigativeStyle,
                         onOpenChartStudio = onOpenChartStudio,
                         onOpenMapStudio = onOpenMapStudio,
                         onUpdateClip = onUpdateClip

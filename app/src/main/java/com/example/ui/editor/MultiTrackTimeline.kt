@@ -5,6 +5,8 @@ import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.gestures.awaitEachGesture
+import androidx.compose.foundation.gestures.calculateZoom
 import androidx.compose.foundation.gestures.detectHorizontalDragGestures
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
@@ -71,6 +73,7 @@ import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
@@ -128,6 +131,8 @@ fun MultiTrackTimeline(
     onDuplicateToSubLayer: (clipId: String) -> Unit = {}
 ) {
     var pxPerSecDp by remember { mutableFloatStateOf(46f) }
+    var isPinching by remember { mutableStateOf(false) }
+    var lastPinchEndTimeMs by remember { mutableLongStateOf(0L) }
     val density = LocalDensity.current
     val pxPerMs = with(density) { (pxPerSecDp.dp.toPx()) / 1000f }
     val verticalScroll = rememberScrollState()
@@ -295,7 +300,7 @@ fun MultiTrackTimeline(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                onClick = { pxPerSecDp = (pxPerSecDp * 0.68f).coerceIn(0.02f, 180f) },
+                                onClick = { pxPerSecDp = (pxPerSecDp * 0.68f).coerceIn(0.02f, 220f) },
                                 color = StudioSurfaceElevated,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, StudioBorder),
@@ -329,7 +334,7 @@ fun MultiTrackTimeline(
                                 }
                             }
                             Surface(
-                                onClick = { pxPerSecDp = (pxPerSecDp * 1.45f).coerceIn(0.02f, 180f) },
+                                onClick = { pxPerSecDp = (pxPerSecDp * 1.45f).coerceIn(0.02f, 220f) },
                                 color = StudioSurfaceElevated,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, StudioBorder),
@@ -376,12 +381,40 @@ fun MultiTrackTimeline(
                     }
                 }
 
-                // RIGHT SCROLLABLE TIMELINE: Ruler + Playhead + Draggable & Trimmable Clips
+                // RIGHT SCROLLABLE TIMELINE: Ruler + Playhead + Draggable & Trimmable Clips + 2-Finger Pinch Zoom
                 Box(
                     modifier = Modifier
                         .weight(1f)
                         .fillMaxHeight()
                         .clipToBounds()
+                        .testTag("timeline_right_viewport")
+                        .pointerInput(Unit) {
+                            awaitEachGesture {
+                                var wasPinching = false
+                                while (true) {
+                                    val event = awaitPointerEvent(PointerEventPass.Initial)
+                                    val pressed = event.changes.filter { it.pressed }
+                                    if (pressed.size >= 2) {
+                                        if (!wasPinching) {
+                                            wasPinching = true
+                                            isPinching = true
+                                        }
+                                        val zoom = event.calculateZoom()
+                                        if (zoom.isFinite() && zoom in 0.2f..5f && abs(zoom - 1f) > 0.001f) {
+                                            pxPerSecDp = (pxPerSecDp * zoom).coerceIn(0.02f, 220f)
+                                        }
+                                        event.changes.forEach { it.consume() }
+                                    } else {
+                                        if (wasPinching) {
+                                            isPinching = false
+                                            lastPinchEndTimeMs = System.currentTimeMillis()
+                                            wasPinching = false
+                                        }
+                                        if (pressed.isEmpty()) break
+                                    }
+                                }
+                            }
+                        }
                         .pointerInput(Unit) {
                             var dragStartPlayheadMs = 0L
                             var accumDelta = 0f
@@ -391,6 +424,11 @@ fun MultiTrackTimeline(
                                     accumDelta = 0f
                                 },
                                 onHorizontalDrag = { change, dragAmount ->
+                                    if (isPinching || (System.currentTimeMillis() - lastPinchEndTimeMs) < 160L) {
+                                        dragStartPlayheadMs = currentPlayhead
+                                        accumDelta = 0f
+                                        return@detectHorizontalDragGestures
+                                    }
                                     change.consume()
                                     accumDelta += dragAmount
                                     val deltaMs = (-accumDelta / currentPxPerMs).toLong()
@@ -569,6 +607,28 @@ fun MultiTrackTimeline(
                                 .background(Color.White)
                                 .border(1.5.dp, AmberDocumentary, CircleShape)
                         )
+                    }
+
+                    if (isPinching) {
+                        val zoomScale = pxPerSecDp / 46f
+                        val zoomLabel = if (zoomScale < 0.1f) "%.2fx".format(zoomScale) else "%.1fx".format(zoomScale)
+                        Surface(
+                            color = StudioObsidian.copy(alpha = 0.88f),
+                            shape = RoundedCornerShape(10.dp),
+                            border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.7f)),
+                            modifier = Modifier
+                                .align(Alignment.BottomEnd)
+                                .padding(8.dp)
+                                .testTag("timeline_pinch_zoom_badge")
+                        ) {
+                            Text(
+                                text = if (isBangla) "জুম: $zoomLabel" else "Zoom: $zoomLabel",
+                                fontSize = 10.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = CyanPlayhead,
+                                modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp)
+                            )
+                        }
                     }
                 }
             }

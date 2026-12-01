@@ -431,125 +431,17 @@ object ExportGraphicsOverlays {
         playheadMs: Long,
         fontCache: Map<String, Typeface>
     ) {
+        if (inv.toolType == InvestigativeToolType.NONE) return
         val progress = if (clip.durationMs > 0L) ((playheadMs - clip.startMs).toFloat() / clip.durationMs).coerceIn(0f, 1f) else 1f
         val tf = fontCache[StudioFontOption.HIND_SILIGURI.id] ?: Typeface.DEFAULT
-        val accent = inv.accentHex.toInt()
-
-        when (inv.toolType) {
-            InvestigativeToolType.NONE -> Unit
-            InvestigativeToolType.EVIDENCE_HIGHLIGHTER, InvestigativeToolType.NEWSPAPER_LOUPE -> {
-                val card = RectF(-width * 0.36f, -height * 0.18f, width * 0.36f, height * 0.18f)
-                canvas.drawRoundRect(card, 18f, 18f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.parseColor("#F5F1E6") })
-                val highlightW = (card.width() * 0.84f) * minOf(1f, progress * 1.4f)
-                canvas.drawRect(
-                    card.left + card.width() * 0.08f,
-                    card.centerY() - height * 0.02f,
-                    card.left + card.width() * 0.08f + highlightW,
-                    card.centerY() + height * 0.05f,
-                    Paint().apply { color = (0x88FFB300).toInt() }
-                )
-                val headPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = width * 0.032f; color = Color.BLACK }
-                canvas.drawText(inv.headline, card.left + card.width() * 0.08f, card.top + height * 0.08f, headPaint)
-                val bodyPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = width * 0.023f; color = Color.DKGRAY }
-                canvas.drawText(inv.bodyText.take(44), card.left + card.width() * 0.08f, card.centerY() + height * 0.03f, bodyPaint)
-                if (inv.toolType == InvestigativeToolType.NEWSPAPER_LOUPE) {
-                    val lx = card.left + card.width() * (0.25f + 0.5f * progress)
-                    val ly = card.centerY()
-                    canvas.drawCircle(lx, ly, width * 0.085f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                        style = Paint.Style.STROKE; strokeWidth = width * 0.008f; color = accent
-                    })
-                }
-            }
-            InvestigativeToolType.REDACTION_CENSOR -> {
-                val rect = RectF(-width * 0.28f, -height * 0.06f, width * 0.28f, height * 0.06f)
-                canvas.drawRect(rect, Paint().apply { color = Color.BLACK })
-            }
-            InvestigativeToolType.MAP_RADAR_ROUTE -> {
-                val radarStyle = inv.mapStyle
-                val gridCol = radarStyle.gridHex.toInt()
-                val routeCol = radarStyle.routeHex.toInt()
-                val markerCol = radarStyle.markerHex.toInt()
-                val box = RectF(-width * 0.42f, -height * 0.30f, width * 0.42f, height * 0.30f)
-                canvas.drawRoundRect(box, 20f, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = radarStyle.bgHex.toInt() })
-                canvas.drawRoundRect(box, 20f, 20f, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE; strokeWidth = 2.5f; color = (gridCol and 0x00FFFFFF) or (0x88 shl 24)
-                })
-
-                val gridPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply { strokeWidth = 1.2f; color = (gridCol and 0x00FFFFFF) or (0x24 shl 24) }
-                for (c in 1 until 9) {
-                    val gx = box.left + box.width() * c / 9f
-                    canvas.drawLine(gx, box.top, gx, box.bottom, gridPaint)
-                }
-                for (r in 1 until 6) {
-                    val gy = box.top + box.height() * r / 6f
-                    canvas.drawLine(box.left, gy, box.right, gy, gridPaint)
-                }
-
-                val ax = box.left + box.width() * inv.pointAX.coerceIn(0.06f, 0.94f)
-                val ay = box.top + box.height() * inv.pointAY.coerceIn(0.12f, 0.90f)
-                val bx = box.left + box.width() * inv.pointBX.coerceIn(0.06f, 0.94f)
-                val by = box.top + box.height() * inv.pointBY.coerceIn(0.12f, 0.90f)
-                val ctrlX = if (inv.useWaypointC) box.left + box.width() * inv.pointCX.coerceIn(0.06f, 0.94f) else (ax + bx) / 2f
-                val ctrlY = if (inv.useWaypointC) box.top + box.height() * inv.pointCY.coerceIn(0.12f, 0.90f) else maxOf(box.top + box.height() * 0.08f, minOf(ay, by) - box.height() * 0.18f)
-
-                val fullPath = Path().apply { moveTo(ax, ay); quadTo(ctrlX, ctrlY, bx, by) }
-                canvas.drawPath(fullPath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE; strokeWidth = width * 0.004f
-                    color = (routeCol and 0x00FFFFFF) or (0x44 shl 24)
-                    pathEffect = DashPathEffect(floatArrayOf(12f, 10f), 0f)
-                })
-
-                val animT = minOf(1f, progress * 1.15f).coerceAtLeast(0.02f)
-                val activePath = Path()
-                var curX = ax; var curY = ay
-                for (s in 0..28) {
-                    val st = (s / 28f) * animT
-                    val omt = 1f - st
-                    val px = omt * omt * ax + 2f * omt * st * ctrlX + st * st * bx
-                    val py = omt * omt * ay + 2f * omt * st * ctrlY + st * st * by
-                    if (s == 0) activePath.moveTo(px, py) else activePath.lineTo(px, py)
-                    if (s == 28) { curX = px; curY = py }
-                }
-                canvas.drawPath(activePath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE; strokeWidth = width * 0.013f; strokeCap = Paint.Cap.ROUND
-                    color = (routeCol and 0x00FFFFFF) or (0x48 shl 24)
-                })
-                canvas.drawPath(activePath, Paint(Paint.ANTI_ALIAS_FLAG).apply {
-                    style = Paint.Style.STROKE; strokeWidth = width * 0.0055f; strokeCap = Paint.Cap.ROUND; color = routeCol
-                })
-
-                val pulseR = width * (0.018f + 0.022f * ((progress * 5f) % 1f))
-                canvas.drawCircle(ax, ay, pulseR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (markerCol and 0x00FFFFFF) or (0x44 shl 24) })
-                canvas.drawCircle(ax, ay, width * 0.011f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = markerCol })
-                canvas.drawCircle(bx, by, pulseR, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = (routeCol and 0x00FFFFFF) or (0x44 shl 24) })
-                canvas.drawCircle(bx, by, width * 0.011f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = routeCol })
-                if (inv.useWaypointC) {
-                    canvas.drawCircle(ctrlX, ctrlY, width * 0.009f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-                }
-                canvas.drawCircle(curX, curY, width * 0.012f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = Color.WHITE })
-
-                val lblP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = width * 0.022f; color = Color.WHITE }
-                canvas.drawText(inv.pointALabel, ax - width * 0.02f, ay + width * 0.035f, lblP)
-                canvas.drawText(inv.pointBLabel, bx - width * 0.03f, by - width * 0.022f, lblP)
-                val routeTitle = if (inv.useWaypointC && inv.pointCLabel.isNotBlank()) {
-                    "${inv.headline} · ${inv.pointALabel} ➔ ${inv.pointCLabel} ➔ ${inv.pointBLabel}"
-                } else {
-                    "${inv.headline} · ${inv.pointALabel} ➔ ${inv.pointBLabel}"
-                }
-                canvas.drawText(routeTitle, box.left + width * 0.025f, box.top + width * 0.042f, lblP)
-                if (inv.distanceLabel.isNotBlank()) {
-                    val distP = TextPaint(Paint.ANTI_ALIAS_FLAG).apply { typeface = tf; textSize = width * 0.021f; color = routeCol; textAlign = Paint.Align.RIGHT }
-                    canvas.drawText(inv.distanceLabel, box.right - width * 0.025f, box.bottom - width * 0.024f, distP)
-                }
-            }
-            InvestigativeToolType.STAT_YEAR_COUNTER -> {
-                val currentVal = (inv.counterStart + (inv.counterEnd - inv.counterStart) * progress).toInt()
-                val text = "${inv.counterPrefix}$currentVal${inv.counterSuffix}"
-                val p = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                    typeface = tf; textSize = width * 0.085f; color = accent; textAlign = Paint.Align.CENTER
-                }
-                canvas.drawText(text, 0f, 0f, p)
-            }
-        }
+        com.example.domain.engine.InvestigativeDocRenderer.drawOverlay(
+            canvas = canvas,
+            boxW = width * 0.86f,
+            boxH = height * 0.62f,
+            config = inv,
+            progress = progress,
+            typeface = tf,
+            centerOrigin = true
+        )
     }
 }

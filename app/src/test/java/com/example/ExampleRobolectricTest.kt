@@ -699,6 +699,76 @@ class ExampleRobolectricTest {
         val spedProject = cleanProject.copy(clips = listOf(cleanVideo.copy(playbackSpeed = 1.5f)))
         assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(spedProject, fastCfg))
     }
+
+    @Test
+    fun `investigative doc renderer draws cleanly for all 28 styles in preview and export modes and roundtrips via serializer`() {
+        val clips = com.example.domain.model.InvestigativeDocStyle.entries.mapIndexed { idx, style ->
+            TimelineClip(
+                trackType = TrackType.GRAPHICS,
+                title = style.labelBn.take(20),
+                startMs = idx * 1000L,
+                durationMs = 4000L,
+                investigativeConfig = com.example.domain.model.InvestigativeDocConfig(
+                    toolType = style.mappedToolType,
+                    stylePreset = style,
+                    badgeTag = style.defaultBadge,
+                    sourceCitation = style.defaultCitationBn,
+                    headline = style.defaultHeadlineBn,
+                    bodyText = style.defaultBodyBn,
+                    accentHex = style.defaultAccentHex
+                )
+            )
+        }
+
+        // Verify serialization round-trip preserves stylePreset, badgeTag, sourceCitation across all 28 styles
+        val project = StudioProject(name = "28 Investigative Styles", clips = clips)
+        val restored = ProjectSerializer.fromEntity(ProjectSerializer.toEntity(project))
+        assertEquals(28, restored.clips.size)
+        com.example.domain.model.InvestigativeDocStyle.entries.forEachIndexed { idx, expectedStyle ->
+            val cfg = restored.clips[idx].investigativeConfig!!
+            assertEquals(expectedStyle, cfg.stylePreset)
+            assertEquals(expectedStyle.defaultBadge, cfg.badgeTag)
+            assertEquals(expectedStyle.defaultCitationBn, cfg.sourceCitation)
+
+            // Preview mode (centerOrigin = false)
+            val previewBmp = android.graphics.Bitmap.createBitmap(640, 360, android.graphics.Bitmap.Config.ARGB_8888)
+            val previewCanvas = android.graphics.Canvas(previewBmp)
+            com.example.domain.engine.InvestigativeDocRenderer.drawOverlay(
+                canvas = previewCanvas,
+                boxW = 640f,
+                boxH = 360f,
+                config = cfg,
+                progress = 0.65f,
+                typeface = android.graphics.Typeface.DEFAULT,
+                centerOrigin = false
+            )
+            assertTrue(
+                "Expected non-empty preview draw for $expectedStyle",
+                org.robolectric.Shadows.shadowOf(previewCanvas).description.isNotBlank()
+            )
+            previewBmp.recycle()
+
+            // Export mode (centerOrigin = true, centered at 320,180)
+            val exportBmp = android.graphics.Bitmap.createBitmap(640, 360, android.graphics.Bitmap.Config.ARGB_8888)
+            val exportCanvas = android.graphics.Canvas(exportBmp)
+            exportCanvas.translate(320f, 180f)
+            com.example.domain.engine.InvestigativeDocRenderer.drawOverlay(
+                canvas = exportCanvas,
+                boxW = 640f,
+                boxH = 360f,
+                config = cfg,
+                progress = 0.65f,
+                typeface = android.graphics.Typeface.DEFAULT,
+                centerOrigin = true
+            )
+            assertTrue(
+                "Expected non-empty export draw for $expectedStyle",
+                org.robolectric.Shadows.shadowOf(exportCanvas).description.isNotBlank()
+            )
+            exportBmp.recycle()
+        }
+    }
 }
+
 
 

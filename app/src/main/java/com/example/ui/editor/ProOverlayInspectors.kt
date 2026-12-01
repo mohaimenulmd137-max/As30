@@ -3,6 +3,7 @@ package com.example.ui.editor
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -39,16 +40,22 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableIntStateOf
+import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.unit.sp
 import com.example.domain.model.ComparisonChartConfig
 import com.example.domain.model.InvestigativeDocConfig
+import com.example.domain.model.InvestigativeDocStyle
+import com.example.domain.model.InvestigativeStyleCategory
 import com.example.domain.model.InvestigativeToolType
 import com.example.domain.model.PresetCatalog
 import com.example.domain.model.TimelineClip
@@ -61,6 +68,7 @@ import com.example.ui.theme.EmeraldAudio
 import com.example.ui.theme.StudioBorder
 import com.example.ui.theme.StudioObsidian
 import com.example.ui.theme.StudioSurfaceElevated
+import com.example.ui.theme.TextMuted
 import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
@@ -256,10 +264,21 @@ fun OverlayProInspector(
     isBangla: Boolean,
     onAddChart: (Int) -> Unit,
     onAddInvestigativeTool: (InvestigativeToolType) -> Unit,
+    onAddInvestigativeStyle: (InvestigativeDocStyle) -> Unit = {},
+    onApplyInvestigativeStyle: (String, InvestigativeDocStyle) -> Unit = { _, _ -> },
     onOpenChartStudio: () -> Unit,
     onOpenMapStudio: () -> Unit,
     onUpdateClip: (String, (TimelineClip) -> TimelineClip) -> Unit
 ) {
+    var selectedCategory by remember { mutableStateOf(InvestigativeStyleCategory.ALL) }
+    val filteredStyles = remember(selectedCategory) {
+        if (selectedCategory == InvestigativeStyleCategory.ALL) {
+            InvestigativeDocStyle.entries
+        } else {
+            InvestigativeDocStyle.entries.filter { it.category == selectedCategory }
+        }
+    }
+
     // Prominent Pro Studio launchers + Quick Add
     Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         Surface(
@@ -277,7 +296,7 @@ fun OverlayProInspector(
                 Icon(Icons.Default.BarChart, contentDescription = null, tint = CyanPlayhead, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isBangla) "📊 কাস্টম চার্ট ও গ্রাফ স্টুডিও" else "Chart Studio",
+                    text = if (isBangla) "📊 কাস্টম চার্ট স্টুডিও" else "Chart Studio",
                     style = MaterialTheme.typography.labelSmall,
                     color = CyanPlayhead,
                     fontWeight = FontWeight.Bold
@@ -299,7 +318,7 @@ fun OverlayProInspector(
                 Icon(Icons.Default.Search, contentDescription = null, tint = EmeraldAudio, modifier = Modifier.size(16.dp))
                 Spacer(modifier = Modifier.width(6.dp))
                 Text(
-                    text = if (isBangla) "🗺️ ম্যাপ রাডার স্টুডিও" else "Map Studio",
+                    text = if (isBangla) "🗺️ ম্যাপ স্টুডিও" else "Map Studio",
                     style = MaterialTheme.typography.labelSmall,
                     color = EmeraldAudio,
                     fontWeight = FontWeight.Bold
@@ -308,25 +327,165 @@ fun OverlayProInspector(
         }
     }
 
-    // Quick-add pills for Investigative Documentary Tools
-    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-        item {
-            Surface(
-                onClick = { onAddChart(0) },
-                color = StudioSurfaceElevated,
-                shape = RoundedCornerShape(10.dp),
-                border = BorderStroke(1.dp, AmberDocumentary.copy(alpha = 0.6f))
+    // 28 Modern Broadcast Investigative Documentary Styles Gallery
+    Surface(
+        color = Color(0xFF0D1422),
+        shape = RoundedCornerShape(12.dp),
+        border = BorderStroke(1.dp, EmeraldAudio.copy(alpha = 0.45f)),
+        modifier = Modifier.fillMaxWidth()
+    ) {
+        Column(modifier = Modifier.padding(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            Row(
+                modifier = Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically
             ) {
-                Row(
-                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 8.dp),
-                    verticalAlignment = Alignment.CenterVertically
+                Text(
+                    text = if (isBangla) "অনুসন্ধানী ব্রডকাস্ট স্টাইল (${InvestigativeDocStyle.entries.size}টি প্রো থিম)" else "Investigative Broadcast Styles (${InvestigativeDocStyle.entries.size})",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = AmberDocumentary,
+                    fontWeight = FontWeight.Bold
+                )
+                Surface(
+                    onClick = { onAddChart(0) },
+                    color = StudioSurfaceElevated,
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.55f))
                 ) {
-                    Icon(Icons.Default.BarChart, contentDescription = null, tint = AmberDocumentary, modifier = Modifier.size(15.dp))
-                    Spacer(modifier = Modifier.width(5.dp))
-                    Text(if (isBangla) "+ নতুন চার্ট (০ থেকে)" else "+ New Chart (0)", style = MaterialTheme.typography.labelSmall, color = TextPrimary)
+                    Text(
+                        text = if (isBangla) "+ চার্ট (০)" else "+ Chart",
+                        fontSize = 10.sp,
+                        color = CyanPlayhead,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 7.dp, vertical = 3.dp)
+                    )
+                }
+            }
+
+            // Category Chips
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(InvestigativeStyleCategory.entries, key = { it.name }) { cat ->
+                    val active = selectedCategory == cat
+                    FilterChip(
+                        selected = active,
+                        onClick = { selectedCategory = cat },
+                        label = {
+                            Text(
+                                text = if (isBangla) cat.labelBn else cat.labelEn,
+                                fontSize = 10.sp
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = EmeraldAudio,
+                            selectedLabelColor = StudioObsidian,
+                            labelColor = TextSecondary
+                        ),
+                        modifier = Modifier.height(28.dp)
+                    )
+                }
+            }
+
+            // Visual Style Cards Row (28 Pro Styles)
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                items(filteredStyles, key = { it.name }) { style ->
+                    val isSelected = clip?.investigativeConfig?.stylePreset == style
+                    val accentColor = Color(style.defaultAccentHex)
+                    Surface(
+                        onClick = {
+                            if (clip?.investigativeConfig != null) {
+                                onApplyInvestigativeStyle(clip.id, style)
+                            } else {
+                                onAddInvestigativeStyle(style)
+                            }
+                        },
+                        color = if (isSelected) accentColor.copy(alpha = 0.18f) else StudioSurfaceElevated,
+                        shape = RoundedCornerShape(10.dp),
+                        border = BorderStroke(
+                            width = if (isSelected) 1.5.dp else 1.dp,
+                            color = if (isSelected) accentColor else accentColor.copy(alpha = 0.42f)
+                        ),
+                        modifier = Modifier
+                            .width(138.dp)
+                            .testTag("investigative_style_${style.name}")
+                    ) {
+                        Column(
+                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 7.dp),
+                            verticalArrangement = Arrangement.spacedBy(3.dp)
+                        ) {
+                            Row(
+                                verticalAlignment = Alignment.CenterVertically,
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                modifier = Modifier.fillMaxWidth()
+                            ) {
+                                Surface(
+                                    color = accentColor,
+                                    shape = RoundedCornerShape(4.dp)
+                                ) {
+                                    Text(
+                                        text = style.defaultBadge,
+                                        fontSize = 8.sp,
+                                        fontWeight = FontWeight.ExtraBold,
+                                        color = StudioObsidian,
+                                        maxLines = 1,
+                                        modifier = Modifier.padding(horizontal = 5.dp, vertical = 1.dp)
+                                    )
+                                }
+                                Text(
+                                    text = if (clip?.investigativeConfig != null) {
+                                        if (isSelected) "✓" else if (isBangla) "বদলান" else "Apply"
+                                    } else {
+                                        "+ যোগ"
+                                    },
+                                    fontSize = 9.sp,
+                                    fontWeight = FontWeight.Bold,
+                                    color = accentColor
+                                )
+                            }
+                            Text(
+                                text = if (isBangla) style.labelBn else style.labelEn,
+                                fontSize = 11.sp,
+                                fontWeight = FontWeight.Bold,
+                                color = TextPrimary,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                            Text(
+                                text = style.defaultHeadlineBn,
+                                fontSize = 9.sp,
+                                color = TextMuted,
+                                maxLines = 1,
+                                overflow = TextOverflow.Ellipsis
+                            )
+                        }
+                    }
+                }
+            }
+
+            if (clip?.investigativeConfig != null) {
+                Surface(
+                    onClick = {
+                        val currentStyle = clip.investigativeConfig.stylePreset
+                        onAddInvestigativeStyle(currentStyle)
+                    },
+                    color = CyanPlayhead.copy(alpha = 0.14f),
+                    shape = RoundedCornerShape(8.dp),
+                    border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.5f)),
+                    modifier = Modifier.fillMaxWidth()
+                ) {
+                    Text(
+                        text = if (isBangla) "+ এই স্টাইলের আরেকটি নতুন ক্লিপ টাইমলাইনে যুক্ত করুন" else "+ Add Another New Investigative Clip",
+                        fontSize = 10.sp,
+                        fontWeight = FontWeight.Bold,
+                        color = CyanPlayhead,
+                        modifier = Modifier.padding(horizontal = 10.dp, vertical = 6.dp)
+                    )
                 }
             }
         }
+    }
+
+    // Quick-add pills for base Investigative Documentary Tools
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(InvestigativeToolType.entries.filter { it != InvestigativeToolType.NONE }, key = { it.name }) { tool ->
             FilterChip(
                 selected = clip?.investigativeConfig?.toolType == tool,
@@ -562,6 +721,25 @@ private fun InvestigativeConfigEditor(
     onOpenMapStudio: () -> Unit,
     onUpdateClip: (String, (TimelineClip) -> TimelineClip) -> Unit
 ) {
+    Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        OutlinedTextField(
+            value = doc.badgeTag,
+            onValueChange = { tag -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(badgeTag = tag.take(24))) } },
+            label = { Text(if (isBangla) "ব্যাজ ট্যাগ" else "Badge Tag") },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AmberDocumentary, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+            modifier = Modifier.weight(0.9f)
+        )
+        OutlinedTextField(
+            value = doc.sourceCitation,
+            onValueChange = { src -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(sourceCitation = src)) } },
+            label = { Text(if (isBangla) "সূত্র / রেফারেন্স" else "Source / Citation") },
+            singleLine = true,
+            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+            modifier = Modifier.weight(1.3f)
+        )
+    }
+
     OutlinedTextField(
         value = doc.headline,
         onValueChange = { h -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(headline = h)) } },
@@ -570,7 +748,33 @@ private fun InvestigativeConfigEditor(
         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = EmeraldAudio, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
         modifier = Modifier.fillMaxWidth()
     )
-    if (doc.toolType == InvestigativeToolType.MAP_RADAR_ROUTE) {
+
+    // Accent color picker swatches for all 28 styles
+    LazyRow(
+        horizontalArrangement = Arrangement.spacedBy(8.dp),
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        item {
+            Text(
+                text = if (isBangla) "থিম রঙ:" else "Accent:",
+                style = MaterialTheme.typography.labelSmall,
+                color = TextSecondary
+            )
+        }
+        items(PresetCatalog.textColorSwatches, key = { it }) { hex ->
+            val selected = (doc.accentHex and 0x00FFFFFFL) == (hex and 0x00FFFFFFL)
+            Box(
+                modifier = Modifier
+                    .size(26.dp)
+                    .clip(CircleShape)
+                    .background(Color(hex))
+                    .border(if (selected) 2.5.dp else 1.dp, if (selected) Color.White else StudioBorder, CircleShape)
+                    .clickable { onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(accentHex = hex)) } }
+            )
+        }
+    }
+
+    if (doc.toolType == InvestigativeToolType.MAP_RADAR_ROUTE || doc.stylePreset == InvestigativeDocStyle.SATELLITE_MAP_RADAR_PRO) {
         LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             items(com.example.domain.model.MapRadarStyle.entries, key = { it.name }) { style ->
                 FilterChip(
@@ -619,7 +823,9 @@ private fun InvestigativeConfigEditor(
         ) {
             Text(if (isBangla) "ম্যাপে ট্যাপ করে A/B/C রুট সাজান" else "Open Interactive Map Studio", fontWeight = FontWeight.Bold)
         }
-    } else if (doc.toolType == InvestigativeToolType.STAT_YEAR_COUNTER) {
+    }
+
+    if (doc.toolType == InvestigativeToolType.STAT_YEAR_COUNTER || doc.stylePreset.supportsCounter) {
         Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
             OutlinedTextField(
                 value = doc.counterStart.toString(),
@@ -642,15 +848,33 @@ private fun InvestigativeConfigEditor(
                 modifier = Modifier.weight(1f)
             )
         }
-    } else {
-        OutlinedTextField(
-            value = doc.bodyText,
-            onValueChange = { b -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(bodyText = b)) } },
-            label = { Text(if (isBangla) "হাইলাইট / নথির লেখা" else "Highlight Text") },
-            colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = EmeraldAudio, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
-            modifier = Modifier.fillMaxWidth()
-        )
+        Row(modifier = Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(
+                value = doc.counterPrefix,
+                onValueChange = { p -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(counterPrefix = p.take(6))) } },
+                label = { Text(if (isBangla) "প্রিফিক্স (৳/$)" else "Prefix") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                modifier = Modifier.weight(1f)
+            )
+            OutlinedTextField(
+                value = doc.counterSuffix,
+                onValueChange = { s -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(counterSuffix = s.take(12))) } },
+                label = { Text(if (isBangla) "সাফিক্স (%/সাল/কোটি)" else "Suffix") },
+                singleLine = true,
+                colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = AmberDocumentary, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+                modifier = Modifier.weight(1f)
+            )
+        }
     }
+
+    OutlinedTextField(
+        value = doc.bodyText,
+        onValueChange = { b -> onUpdateClip(clipId) { it.copy(investigativeConfig = doc.copy(bodyText = b)) } },
+        label = { Text(if (isBangla) "হাইলাইট / নথির লেখা" else "Highlight / Evidence Body") },
+        colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = EmeraldAudio, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
+        modifier = Modifier.fillMaxWidth()
+    )
 }
 
 @Composable

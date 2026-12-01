@@ -1365,238 +1365,25 @@ private fun InvestigativeDocOverlay(
     progress: Float,
     modifier: Modifier = Modifier
 ) {
-    val accent = Color(config.accentHex)
-    when (config.toolType) {
-        InvestigativeToolType.EVIDENCE_HIGHLIGHTER, InvestigativeToolType.NEWSPAPER_LOUPE -> {
-            Box(
-                modifier = modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xFFF3ECE0))
-                    .border(2.dp, accent, RoundedCornerShape(10.dp))
-                    .padding(12.dp)
-            ) {
-                Column(modifier = Modifier.fillMaxSize(), verticalArrangement = Arrangement.Center) {
-                    Text(
-                        text = config.headline,
-                        color = Color(0xFF151820),
-                        fontWeight = FontWeight.ExtraBold,
-                        fontSize = 14.sp
-                    )
-                    Spacer(modifier = Modifier.height(6.dp))
-                    Box(modifier = Modifier.fillMaxWidth()) {
-                        // Animated Yellow Marker Sweep behind text
-                        val sweep = (progress * 1.45f).coerceIn(0.05f, 1f)
-                        Box(
-                            modifier = Modifier
-                                .fillMaxWidth(sweep)
-                                .height(22.dp)
-                                .background(accent.copy(alpha = 0.58f), RoundedCornerShape(4.dp))
-                        )
-                        Text(
-                            text = config.bodyText,
-                            color = Color(0xFF1A1D24),
-                            fontSize = 11.sp,
-                            fontWeight = FontWeight.SemiBold,
-                            lineHeight = 15.sp
-                        )
-                    }
-                }
-                if (config.toolType == InvestigativeToolType.NEWSPAPER_LOUPE) {
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val lx = size.width * (0.22f + 0.56f * progress)
-                        val ly = size.height * 0.62f
-                        val r = minOf(size.width, size.height) * 0.2f
-                        drawCircle(color = CyanPlayhead.copy(alpha = 0.22f), radius = r, center = Offset(lx, ly))
-                        drawCircle(color = Color(0xFF1E2638), radius = r, center = Offset(lx, ly), style = Stroke(width = 6f))
-                        drawCircle(color = CyanPlayhead, radius = r, center = Offset(lx, ly), style = Stroke(width = 2f))
-                    }
-                }
-            }
+    if (config.toolType == InvestigativeToolType.NONE) return
+    val context = LocalContext.current
+    val typeface = remember(context) {
+        runCatching {
+            androidx.core.content.res.ResourcesCompat.getFont(context, com.example.R.font.hind_siliguri)
+        }.getOrNull() ?: android.graphics.Typeface.DEFAULT
+    }
+    Canvas(modifier = modifier) {
+        drawIntoCanvas { c ->
+            com.example.domain.engine.InvestigativeDocRenderer.drawOverlay(
+                canvas = c.nativeCanvas,
+                boxW = size.width,
+                boxH = size.height,
+                config = config,
+                progress = progress,
+                typeface = typeface,
+                centerOrigin = false
+            )
         }
-        InvestigativeToolType.REDACTION_CENSOR -> {
-            Column(
-                modifier = modifier
-                    .clip(RoundedCornerShape(10.dp))
-                    .background(Color(0xEE11151F))
-                    .border(1.5.dp, Color(0xFFFF4D6D), RoundedCornerShape(10.dp))
-                    .padding(12.dp),
-                verticalArrangement = Arrangement.Center,
-                horizontalAlignment = Alignment.CenterHorizontally
-            ) {
-                Text(
-                    text = config.headline,
-                    color = Color(0xFFFF4D6D),
-                    fontWeight = FontWeight.Bold,
-                    fontSize = 12.sp
-                )
-                Spacer(modifier = Modifier.height(8.dp))
-                Box(
-                    modifier = Modifier
-                        .fillMaxWidth(0.85f)
-                        .height(26.dp)
-                        .background(Color.Black, RoundedCornerShape(4.dp))
-                        .border(1.dp, Color(0xFFFF4D6D).copy(alpha = 0.6f), RoundedCornerShape(4.dp)),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Text(
-                        text = "████████ · REDACTED · ████████",
-                        color = Color(0xFFFF4D6D),
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.Bold
-                    )
-                }
-            }
-        }
-        InvestigativeToolType.MAP_RADAR_ROUTE -> {
-            val style = config.mapStyle
-            val gridColor = Color(style.gridHex)
-            val routeColor = Color(style.routeHex)
-            val markerColor = Color(style.markerHex)
-            Box(
-                modifier = modifier
-                    .clip(RoundedCornerShape(14.dp))
-                    .background(Color(style.bgHex))
-                    .border(1.5.dp, gridColor.copy(alpha = 0.55f), RoundedCornerShape(14.dp))
-            ) {
-                Canvas(modifier = Modifier.fillMaxSize()) {
-                    val cols = 9
-                    val rows = 6
-                    for (c in 1 until cols) {
-                        val x = size.width * c / cols
-                        drawLine(gridColor.copy(alpha = 0.14f), Offset(x, 0f), Offset(x, size.height), 1f)
-                    }
-                    for (r in 1 until rows) {
-                        val y = size.height * r / rows
-                        drawLine(gridColor.copy(alpha = 0.14f), Offset(0f, y), Offset(size.width, y), 1f)
-                    }
-                    // Subtle Radar Sweep Rings centered on Point B
-                    val pA = Offset(size.width * config.pointAX.coerceIn(0.06f, 0.94f), size.height * config.pointAY.coerceIn(0.12f, 0.90f))
-                    val pB = Offset(size.width * config.pointBX.coerceIn(0.06f, 0.94f), size.height * config.pointBY.coerceIn(0.12f, 0.90f))
-                    val ctrl = if (config.useWaypointC) {
-                        Offset(size.width * config.pointCX.coerceIn(0.06f, 0.94f), size.height * config.pointCY.coerceIn(0.12f, 0.90f))
-                    } else {
-                        val midX = (pA.x + pB.x) / 2f
-                        val midY = minOf(pA.y, pB.y) - size.height * 0.18f
-                        Offset(midX, midY.coerceAtLeast(size.height * 0.08f))
-                    }
-
-                    // Draw faint full planned route
-                    val fullPath = Path().apply {
-                        moveTo(pA.x, pA.y)
-                        quadraticBezierTo(ctrl.x, ctrl.y, pB.x, pB.y)
-                    }
-                    drawPath(
-                        path = fullPath,
-                        color = routeColor.copy(alpha = 0.25f),
-                        style = Stroke(width = 3f, pathEffect = PathEffect.dashPathEffect(floatArrayOf(8f, 8f), 0f))
-                    )
-
-                    // Sample partial Bezier up to animated progress
-                    val animT = (progress * 1.15f).coerceIn(0.02f, 1f)
-                    val activePath = Path()
-                    val steps = 28
-                    var curPt = pA
-                    for (s in 0..steps) {
-                        val st = (s.toFloat() / steps) * animT
-                        val omt = 1f - st
-                        val bx = omt * omt * pA.x + 2f * omt * st * ctrl.x + st * st * pB.x
-                        val by = omt * omt * pA.y + 2f * omt * st * ctrl.y + st * st * pB.y
-                        if (s == 0) activePath.moveTo(bx, by) else activePath.lineTo(bx, by)
-                        if (s == steps) curPt = Offset(bx, by)
-                    }
-                    // Glow under-stroke + crisp main arc
-                    drawPath(activePath, routeColor.copy(alpha = 0.28f), style = Stroke(width = 10f, cap = StrokeCap.Round))
-                    drawPath(activePath, routeColor, style = Stroke(width = 4f, cap = StrokeCap.Round))
-
-                    // Radar sonar rings at markers
-                    val pulse = 10f + 18f * ((progress * 5f) % 1f)
-                    drawCircle(markerColor.copy(alpha = 0.25f), radius = pulse, center = pA)
-                    drawCircle(markerColor, radius = 7f, center = pA)
-
-                    if (config.useWaypointC) {
-                        drawCircle(gridColor.copy(alpha = 0.35f), radius = 11f, center = ctrl)
-                        drawCircle(Color.White, radius = 5.5f, center = ctrl)
-                    }
-
-                    drawCircle(routeColor.copy(alpha = 0.28f), radius = pulse * 1.15f, center = pB)
-                    drawCircle(routeColor, radius = 7.5f, center = pB)
-
-                    // Moving Target Blip + Halo on Route
-                    drawCircle(Color.White.copy(alpha = 0.28f), radius = 14f, center = curPt)
-                    drawCircle(Color.White, radius = 6f, center = curPt)
-                }
-
-                // Point A & B floating labels
-                Text(
-                    text = config.pointALabel,
-                    color = Color.White,
-                    fontSize = 9.sp,
-                    fontWeight = FontWeight.Bold,
-                    modifier = Modifier
-                        .align(Alignment.BottomStart)
-                        .padding(start = 10.dp, bottom = 8.dp)
-                        .background(Color(0xBB070B14), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 6.dp, vertical = 2.dp)
-                )
-                if (config.distanceLabel.isNotBlank()) {
-                    Text(
-                        text = config.distanceLabel,
-                        color = routeColor,
-                        fontSize = 9.sp,
-                        fontWeight = FontWeight.ExtraBold,
-                        modifier = Modifier
-                            .align(Alignment.BottomEnd)
-                            .padding(end = 10.dp, bottom = 8.dp)
-                            .background(Color(0xCC070B14), RoundedCornerShape(6.dp))
-                            .border(0.8.dp, routeColor.copy(alpha = 0.55f), RoundedCornerShape(6.dp))
-                            .padding(horizontal = 6.dp, vertical = 2.dp)
-                    )
-                }
-                val routeSummary = if (config.useWaypointC && config.pointCLabel.isNotBlank()) {
-                    "${config.headline} · ${config.pointALabel} ➔ ${config.pointCLabel} ➔ ${config.pointBLabel}"
-                } else {
-                    "${config.headline} · ${config.pointALabel} ➔ ${config.pointBLabel}"
-                }
-                Text(
-                    text = routeSummary,
-                    color = TextPrimary,
-                    fontSize = 10.sp,
-                    fontWeight = FontWeight.Bold,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier
-                        .align(Alignment.TopStart)
-                        .padding(8.dp)
-                        .background(Color(0xCC08101C), RoundedCornerShape(6.dp))
-                        .padding(horizontal = 7.dp, vertical = 3.dp)
-                )
-            }
-        }
-        InvestigativeToolType.STAT_YEAR_COUNTER -> {
-            val currentNum = (config.counterStart + (config.counterEnd - config.counterStart) * progress).roundToInt()
-            Column(
-                modifier = modifier
-                    .clip(RoundedCornerShape(12.dp))
-                    .background(Color(0xD80A0D16))
-                    .border(1.5.dp, accent, RoundedCornerShape(12.dp))
-                    .padding(14.dp),
-                horizontalAlignment = Alignment.CenterHorizontally,
-                verticalArrangement = Arrangement.Center
-            ) {
-                Text(text = config.headline, color = CyanPlayhead, fontSize = 11.sp, fontWeight = FontWeight.Bold)
-                Spacer(modifier = Modifier.height(4.dp))
-                Text(
-                    text = "${config.counterPrefix}$currentNum${config.counterSuffix}",
-                    color = accent,
-                    fontSize = 34.sp,
-                    fontWeight = FontWeight.ExtraBold
-                )
-                if (config.bodyText.isNotBlank()) {
-                    Text(text = config.bodyText, color = TextSecondary, fontSize = 10.sp, textAlign = TextAlign.Center)
-                }
-            }
-        }
-        InvestigativeToolType.NONE -> Unit
     }
 }
 

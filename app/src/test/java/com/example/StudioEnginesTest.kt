@@ -762,6 +762,32 @@ class StudioEnginesTest {
         val gappedProject = contiguousProject.copy(clips = listOf(seg1, seg2.copy(startMs = 1_802_000L)))
         assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(gappedProject, fastCfg))
     }
+
+    @Test
+    fun `investigative documentary studio includes 28 modern broadcast styles across all categories`() {
+        val styles = com.example.domain.model.InvestigativeDocStyle.entries
+        assertEquals(28, styles.size)
+
+        val nonAllCategories = com.example.domain.model.InvestigativeStyleCategory.entries
+            .filter { it != com.example.domain.model.InvestigativeStyleCategory.ALL }
+            .toSet()
+        val coveredCategories = styles.map { it.category }.toSet()
+        assertEquals(nonAllCategories, coveredCategories)
+
+        styles.forEach { style ->
+            assertTrue("Missing Bengali label on $style", style.labelBn.isNotBlank())
+            assertTrue("Missing English label on $style", style.labelEn.isNotBlank())
+            assertTrue("Missing badge on $style", style.defaultBadge.isNotBlank())
+            assertTrue("Missing headline on $style", style.defaultHeadlineBn.isNotBlank())
+        }
+
+        com.example.domain.model.InvestigativeToolType.entries
+            .filter { it != com.example.domain.model.InvestigativeToolType.NONE }
+            .forEach { tool ->
+                val mapped = com.example.domain.model.InvestigativeDocStyle.defaultForTool(tool)
+                assertTrue(mapped.labelBn.isNotBlank())
+            }
+    }
 }
 
 

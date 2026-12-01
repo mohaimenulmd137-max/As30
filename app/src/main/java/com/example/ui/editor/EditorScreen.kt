@@ -13,6 +13,7 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.Column
@@ -23,6 +24,7 @@ import androidx.compose.foundation.layout.WindowInsets
 import androidx.compose.foundation.layout.fillMaxSize
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.imePadding
 import androidx.compose.foundation.layout.navigationBarsPadding
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.safeDrawing
@@ -93,7 +95,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
@@ -820,6 +821,8 @@ fun EditorScreen(
                     onSwitchSection = { next -> activeToolSection = next },
                     onAddChart = { cnt -> viewModel.addComparisonChartClip(cnt) },
                     onAddInvestigativeTool = { t -> viewModel.addInvestigativeClip(t) },
+                    onAddInvestigativeStyle = { style -> viewModel.addInvestigativeClipWithStyle(style) },
+                    onApplyInvestigativeStyle = { id, style -> viewModel.applyInvestigativeStyleToClip(id, style) },
                     onOpenChartStudio = {
                         viewModel.ensureChartClipForStudio()?.let {
                             chartStudioClipId = it.id
@@ -945,8 +948,138 @@ fun EditorScreen(
                 onRenameUserPreset = { id, newName -> viewModel.renameUserAnimationPreset(id, newName) },
                 onDeleteUserPreset = { id -> viewModel.deleteUserAnimationPreset(id) },
                 onApplyUserPreset = { preset -> viewModel.applyUserAnimationPreset(selectedClip.id, preset) },
-                onDismiss = { showFloatingAnimEditor = false }
+                onDismiss = { showFloatingAnimEditor = false },
+                modifier = Modifier
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .imePadding()
             )
+        }
+
+        if (showChartStudioDialog) {
+            val targetClip = currentProject.clips.firstOrNull { it.id == (chartStudioClipId ?: selectedClipId) && it.chartConfig != null }
+                ?: currentProject.clips.firstOrNull { it.chartConfig != null }
+            val initialChart = targetClip?.chartConfig ?: com.example.domain.model.ComparisonChartConfig(
+                barCount = 0,
+                bars = emptyList()
+            )
+            ChartStudioDialog(
+                initialConfig = initialChart,
+                isBangla = isBangla,
+                onDismiss = { showChartStudioDialog = false },
+                onSave = { updatedChart ->
+                    val clipId = targetClip?.id ?: viewModel.ensureChartClipForStudio()?.id
+                    if (clipId != null) {
+                        viewModel.updateClip(clipId) {
+                            it.copy(
+                                title = updatedChart.title.take(22).ifBlank { "চার্ট (${updatedChart.barCount})" },
+                                chartConfig = updatedChart
+                            )
+                        }
+                    }
+                    showChartStudioDialog = false
+                }
+            )
+        }
+
+        if (showMapStudioDialog) {
+            val targetClip = currentProject.clips.firstOrNull {
+                it.id == (mapStudioClipId ?: selectedClipId) && it.investigativeConfig?.toolType == InvestigativeToolType.MAP_RADAR_ROUTE
+            } ?: currentProject.clips.firstOrNull {
+                it.investigativeConfig?.toolType == InvestigativeToolType.MAP_RADAR_ROUTE
+            }
+            val initialDoc = targetClip?.investigativeConfig ?: com.example.domain.model.InvestigativeDocConfig(
+                toolType = InvestigativeToolType.MAP_RADAR_ROUTE,
+                headline = "অপারেশন রুট ও রাডার ট্র্যাক",
+                pointALabel = "ঢাকা",
+                pointBLabel = "চট্টগ্রাম"
+            )
+            MapRadarStudioDialog(
+                initialConfig = initialDoc,
+                isBangla = isBangla,
+                onDismiss = { showMapStudioDialog = false },
+                onSave = { updatedDoc ->
+                    val clipId = targetClip?.id ?: viewModel.ensureMapClipForStudio()?.id
+                    if (clipId != null) {
+                        viewModel.updateClip(clipId) {
+                            it.copy(
+                                title = updatedDoc.headline.take(20).ifBlank { "ম্যাপ রাডার" },
+                                investigativeConfig = updatedDoc
+                            )
+                        }
+                    }
+                    showMapStudioDialog = false
+                }
+            )
+        }
+
+        if (showUniversalMapStudio) {
+            val existingMapClip = universalMapEditClipId?.let { id ->
+                currentProject.clips.firstOrNull { it.id == id && it.mapConfig != null }
+            }
+            com.example.ui.map.UniversalMapStudioDialog(
+                initialConfig = existingMapClip?.mapConfig,
+                aspectRatio = currentProject.aspectRatio,
+                resolution = currentProject.previewResolution,
+                isBangla = isBangla,
+                onDismiss = { showUniversalMapStudio = false },
+                onAddOrUpdateTimelineClip = { updatedMapConfig ->
+                    viewModel.addOrUpdateMapAnimationClip(updatedMapConfig, existingMapClip?.id)
+                    showUniversalMapStudio = false
+                }
+            )
+        }
+
+        if (showFullscreenPreview) {
+            BackHandler { showFullscreenPreview = false }
+            Box(
+                modifier = Modifier
+                    .fillMaxSize()
+                    .background(Color.Black)
+                    .clickable(
+                        interactionSource = remember { MutableInteractionSource() },
+                        indication = null,
+                        onClick = {}
+                    )
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(12.dp)
+            ) {
+                PreviewCanvas(
+                    project = currentProject,
+                    playheadMs = playheadMs,
+                    selectedClipId = null,
+                    isPlaying = isPlaying,
+                    bypassAnimationPreview = beforeAfterBypassAnim,
+                    onSelectClip = {},
+                    onDirectGesture = { _, _, _, _, _ -> },
+                    modifier = Modifier.fillMaxSize().padding(bottom = 54.dp)
+                )
+                Row(
+                    modifier = Modifier
+                        .align(Alignment.BottomCenter)
+                        .fillMaxWidth()
+                        .padding(bottom = 8.dp),
+                    horizontalArrangement = Arrangement.Center,
+                    verticalAlignment = Alignment.CenterVertically
+                ) {
+                    Button(
+                        onClick = { viewModel.togglePlayback() },
+                        colors = ButtonDefaults.buttonColors(containerColor = AmberDocumentary, contentColor = StudioObsidian)
+                    ) {
+                        Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null)
+                        Spacer(modifier = Modifier.width(6.dp))
+                        Text(if (isPlaying) "বিরতি" else "প্লে করুন", fontWeight = FontWeight.Bold)
+                    }
+                    Spacer(modifier = Modifier.width(12.dp))
+                    Button(
+                        onClick = { showFullscreenPreview = false },
+                        colors = ButtonDefaults.buttonColors(containerColor = StudioSurfaceElevated, contentColor = TextPrimary)
+                    ) {
+                        Icon(Icons.Default.Close, null)
+                        Spacer(modifier = Modifier.width(4.dp))
+                        Text("বন্ধ করুন")
+                    }
+                }
+            }
         }
     }
 
@@ -1000,84 +1133,12 @@ fun EditorScreen(
         )
     }
 
-    if (showChartStudioDialog) {
-        val targetClip = currentProject.clips.firstOrNull { it.id == (chartStudioClipId ?: selectedClipId) && it.chartConfig != null }
-            ?: currentProject.clips.firstOrNull { it.chartConfig != null }
-        val initialChart = targetClip?.chartConfig ?: com.example.domain.model.ComparisonChartConfig(
-            barCount = 0,
-            bars = emptyList()
-        )
-        ChartStudioDialog(
-            initialConfig = initialChart,
-            isBangla = isBangla,
-            onDismiss = { showChartStudioDialog = false },
-            onSave = { updatedChart ->
-                val clipId = targetClip?.id ?: viewModel.ensureChartClipForStudio()?.id
-                if (clipId != null) {
-                    viewModel.updateClip(clipId) {
-                        it.copy(
-                            title = updatedChart.title.take(22).ifBlank { "চার্ট (${updatedChart.barCount})" },
-                            chartConfig = updatedChart
-                        )
-                    }
-                }
-                showChartStudioDialog = false
-            }
-        )
-    }
-
-    if (showMapStudioDialog) {
-        val targetClip = currentProject.clips.firstOrNull {
-            it.id == (mapStudioClipId ?: selectedClipId) && it.investigativeConfig?.toolType == InvestigativeToolType.MAP_RADAR_ROUTE
-        } ?: currentProject.clips.firstOrNull {
-            it.investigativeConfig?.toolType == InvestigativeToolType.MAP_RADAR_ROUTE
-        }
-        val initialDoc = targetClip?.investigativeConfig ?: com.example.domain.model.InvestigativeDocConfig(
-            toolType = InvestigativeToolType.MAP_RADAR_ROUTE,
-            headline = "অপারেশন রুট ও রাডার ট্র্যাক",
-            pointALabel = "ঢাকা",
-            pointBLabel = "চট্টগ্রাম"
-        )
-        MapRadarStudioDialog(
-            initialConfig = initialDoc,
-            isBangla = isBangla,
-            onDismiss = { showMapStudioDialog = false },
-            onSave = { updatedDoc ->
-                val clipId = targetClip?.id ?: viewModel.ensureMapClipForStudio()?.id
-                if (clipId != null) {
-                    viewModel.updateClip(clipId) {
-                        it.copy(
-                            title = updatedDoc.headline.take(20).ifBlank { "ম্যাপ রাডার" },
-                            investigativeConfig = updatedDoc
-                        )
-                    }
-                }
-                showMapStudioDialog = false
-            }
-        )
-    }
-
-    if (showUniversalMapStudio) {
-        val existingMapClip = universalMapEditClipId?.let { id ->
-            currentProject.clips.firstOrNull { it.id == id && it.mapConfig != null }
-        }
-        com.example.ui.map.UniversalMapStudioDialog(
-            initialConfig = existingMapClip?.mapConfig,
-            aspectRatio = currentProject.aspectRatio,
-            resolution = currentProject.previewResolution,
-            isBangla = isBangla,
-            onDismiss = { showUniversalMapStudio = false },
-            onAddOrUpdateTimelineClip = { updatedMapConfig ->
-                viewModel.addOrUpdateMapAnimationClip(updatedMapConfig, existingMapClip?.id)
-                showUniversalMapStudio = false
-            }
-        )
-    }
-
     if (showRenameDialog) {
         var nextName by remember(currentProject.name) { mutableStateOf(currentProject.name) }
         AlertDialog(
             onDismissRequest = { showRenameDialog = false },
+            properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = true),
+            modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
             containerColor = StudioSurfaceElevated,
             title = { Text(if (isBangla) "প্রজেক্টের নাম" else "Project Title", color = TextPrimary) },
             text = {
@@ -1102,61 +1163,6 @@ fun EditorScreen(
                 TextButton(onClick = { showRenameDialog = false }) { Text(if (isBangla) "বাতিল" else "Cancel", color = TextSecondary) }
             }
         )
-    }
-
-    if (showFullscreenPreview) {
-        Dialog(
-            onDismissRequest = { showFullscreenPreview = false },
-            properties = DialogProperties(
-                usePlatformDefaultWidth = false,
-                decorFitsSystemWindows = false
-            )
-        ) {
-            Box(
-                modifier = Modifier
-                    .fillMaxSize()
-                    .background(Color.Black)
-                    .windowInsetsPadding(WindowInsets.safeDrawing)
-                    .padding(12.dp)
-            ) {
-                PreviewCanvas(
-                    project = currentProject,
-                    playheadMs = playheadMs,
-                    selectedClipId = null,
-                    isPlaying = isPlaying,
-                    bypassAnimationPreview = beforeAfterBypassAnim,
-                    onSelectClip = {},
-                    onDirectGesture = { _, _, _, _, _ -> },
-                    modifier = Modifier.fillMaxSize().padding(bottom = 54.dp)
-                )
-                Row(
-                    modifier = Modifier
-                        .align(Alignment.BottomCenter)
-                        .fillMaxWidth()
-                        .padding(bottom = 8.dp),
-                    horizontalArrangement = Arrangement.Center,
-                    verticalAlignment = Alignment.CenterVertically
-                ) {
-                    Button(
-                        onClick = { viewModel.togglePlayback() },
-                        colors = ButtonDefaults.buttonColors(containerColor = AmberDocumentary, contentColor = StudioObsidian)
-                    ) {
-                        Icon(if (isPlaying) Icons.Default.Pause else Icons.Default.PlayArrow, null)
-                        Spacer(modifier = Modifier.width(6.dp))
-                        Text(if (isPlaying) "বিরতি" else "প্লে করুন", fontWeight = FontWeight.Bold)
-                    }
-                    Spacer(modifier = Modifier.width(12.dp))
-                    Button(
-                        onClick = { showFullscreenPreview = false },
-                        colors = ButtonDefaults.buttonColors(containerColor = StudioSurfaceElevated, contentColor = TextPrimary)
-                    ) {
-                        Icon(Icons.Default.Close, null)
-                        Spacer(modifier = Modifier.width(4.dp))
-                        Text("বন্ধ করুন")
-                    }
-                }
-            }
-        }
     }
 }
 
@@ -1251,6 +1257,8 @@ fun AutoDocumentaryBuilderDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = true),
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
         containerColor = StudioSurfaceElevated,
         title = {
             Text(
@@ -1321,6 +1329,8 @@ private fun TimelineSyncDiagnosticsDialog(
 
     AlertDialog(
         onDismissRequest = onDismiss,
+        properties = DialogProperties(dismissOnClickOutside = false, dismissOnBackPress = true),
+        modifier = Modifier.windowInsetsPadding(WindowInsets.safeDrawing).imePadding(),
         containerColor = StudioSurfaceElevated,
         title = {
             Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(8.dp)) {

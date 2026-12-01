@@ -17,6 +17,7 @@ import com.example.domain.model.ComparisonGridConfig
 import com.example.domain.model.ComparisonSlot
 import com.example.domain.model.GeometricShape
 import com.example.domain.model.InvestigativeDocConfig
+import com.example.domain.model.InvestigativeDocStyle
 import com.example.domain.model.InvestigativeToolType
 import com.example.domain.model.Keyframe
 import com.example.domain.model.KeyframeEasing
@@ -429,6 +430,9 @@ object ProjectSerializer {
         c.investigativeConfig?.let { ic ->
             put("investigativeConfig", JSONObject().apply {
                 put("toolType", ic.toolType.name)
+                put("stylePreset", ic.stylePreset.name)
+                put("badgeTag", ic.badgeTag)
+                put("sourceCitation", ic.sourceCitation)
                 put("headline", ic.headline)
                 put("bodyText", ic.bodyText)
                 put("pointALabel", ic.pointALabel)
@@ -658,8 +662,14 @@ object ProjectSerializer {
 
         val ic = o.optJSONObject("investigativeConfig")
         val investigativeConfig = if (ic != null) {
+            val parsedTool = InvestigativeToolType.entries.firstOrNull { it.name == ic.optString("toolType") } ?: InvestigativeToolType.NONE
+            val parsedStyle = InvestigativeDocStyle.entries.firstOrNull { it.name == ic.optString("stylePreset") }
+                ?: InvestigativeDocStyle.defaultForTool(parsedTool)
             InvestigativeDocConfig(
-                toolType = InvestigativeToolType.entries.firstOrNull { it.name == ic.optString("toolType") } ?: InvestigativeToolType.NONE,
+                toolType = parsedTool,
+                stylePreset = parsedStyle,
+                badgeTag = ic.optString("badgeTag", parsedStyle.defaultBadge),
+                sourceCitation = ic.optString("sourceCitation", parsedStyle.defaultCitationBn),
                 headline = ic.optString("headline", ""),
                 bodyText = ic.optString("bodyText", ""),
                 pointALabel = ic.optString("pointALabel", "ঢাকা"),

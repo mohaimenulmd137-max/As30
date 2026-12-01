@@ -1,11 +1,14 @@
 package com.example.ui.map
 
+import androidx.activity.compose.BackHandler
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
 import androidx.compose.foundation.border
+import androidx.compose.foundation.clickable
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.foundation.gestures.detectTransformGestures
+import androidx.compose.foundation.interaction.MutableInteractionSource
 import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
@@ -80,8 +83,6 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
-import androidx.compose.ui.window.Dialog
-import androidx.compose.ui.window.DialogProperties
 import com.example.domain.engine.VideoExportEngine
 import com.example.domain.map.MapCameraEasing
 import com.example.domain.map.MapCameraKeyframe
@@ -244,19 +245,25 @@ fun UniversalMapStudioDialog(
         )
     }
 
-    Dialog(
-        onDismissRequest = { if (!isExporting) onDismiss() },
-        properties = DialogProperties(
-            usePlatformDefaultWidth = false,
-            decorFitsSystemWindows = false
-        )
+    BackHandler(enabled = !isExporting) {
+        onDismiss()
+    }
+
+    Box(
+        modifier = Modifier
+            .fillMaxSize()
+            .background(Color(0xDC04060A))
+            .clickable(
+                interactionSource = remember { MutableInteractionSource() },
+                indication = null,
+                onClick = {}
+            )
+            .windowInsetsPadding(WindowInsets.safeDrawing)
+            .imePadding()
+            .padding(6.dp)
     ) {
         Surface(
-            modifier = Modifier
-                .fillMaxSize()
-                .windowInsetsPadding(WindowInsets.safeDrawing)
-                .imePadding()
-                .padding(6.dp),
+            modifier = Modifier.fillMaxSize(),
             color = StudioObsidian,
             shape = RoundedCornerShape(18.dp),
             border = BorderStroke(1.2.dp, CyanPlayhead.copy(alpha = 0.65f))
@@ -707,14 +714,29 @@ fun UniversalMapStudioDialog(
                     }
                 }
 
-                // 6. BOTTOM DUAL ACTION FOOTER: Standalone MP4 Export OR Add to Main Timeline
+                // 6. BOTTOM ACTION FOOTER: Cancel | Standalone MP4 Export | OK (Add to Timeline)
                 Row(
                     modifier = Modifier
                         .fillMaxWidth()
                         .background(StudioSurfaceElevated)
-                        .padding(horizontal = 10.dp, vertical = 8.dp),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                        .padding(horizontal = 8.dp, vertical = 8.dp),
+                    horizontalArrangement = Arrangement.spacedBy(6.dp)
                 ) {
+                    OutlinedButton(
+                        enabled = !isExporting,
+                        onClick = onDismiss,
+                        border = BorderStroke(1.dp, StudioBorder),
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(0.75f).testTag("cancel_map_studio_btn")
+                    ) {
+                        Text(
+                            text = if (isBangla) "বাতিল" else "Cancel",
+                            fontSize = 11.sp,
+                            color = TextSecondary,
+                            maxLines = 1
+                        )
+                    }
+
                     OutlinedButton(
                         enabled = !isExporting,
                         onClick = {
@@ -742,13 +764,13 @@ fun UniversalMapStudioDialog(
                             }
                         },
                         border = BorderStroke(1.dp, AmberDocumentary),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1f).testTag("export_map_mp4_btn")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1.0f).testTag("export_map_mp4_btn")
                     ) {
-                        Icon(Icons.Default.FileDownload, null, tint = AmberDocumentary, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(4.dp))
+                        Icon(Icons.Default.FileDownload, null, tint = AmberDocumentary, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(3.dp))
                         Text(
-                            text = if (isBangla) "ভিডিও এক্সপোর্ট" else "Export MP4",
+                            text = if (isBangla) "এক্সপোর্ট" else "Export",
                             fontSize = 11.sp,
                             color = AmberDocumentary,
                             fontWeight = FontWeight.Bold,
@@ -760,13 +782,13 @@ fun UniversalMapStudioDialog(
                         enabled = !isExporting,
                         onClick = { onAddOrUpdateTimelineClip(draft) },
                         colors = ButtonDefaults.buttonColors(containerColor = EmeraldAudio, contentColor = StudioObsidian),
-                        contentPadding = PaddingValues(horizontal = 10.dp, vertical = 6.dp),
-                        modifier = Modifier.weight(1.3f).testTag("add_map_to_timeline_btn")
+                        contentPadding = PaddingValues(horizontal = 8.dp, vertical = 6.dp),
+                        modifier = Modifier.weight(1.35f).testTag("add_map_to_timeline_btn")
                     ) {
-                        Icon(Icons.Default.MovieCreation, null, modifier = Modifier.size(16.dp))
-                        Spacer(modifier = Modifier.width(5.dp))
+                        Icon(Icons.Default.MovieCreation, null, modifier = Modifier.size(15.dp))
+                        Spacer(modifier = Modifier.width(4.dp))
                         Text(
-                            text = if (isBangla) "টাইমলাইনে যুক্ত করুন" else "Add to Timeline",
+                            text = if (isBangla) "ওকে · যুক্ত করুন" else "OK · Add",
                             fontSize = 11.sp,
                             fontWeight = FontWeight.ExtraBold,
                             maxLines = 1
