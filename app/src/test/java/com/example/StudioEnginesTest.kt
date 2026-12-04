@@ -788,6 +788,41 @@ class StudioEnginesTest {
                 assertTrue(mapped.labelBn.isNotBlank())
             }
     }
+
+    @Test
+    fun `timeline visible slice un-clamps deeply zoomed clips across viewport without truncation`() {
+        // 1-hour clip zoomed in to 250dp/s (0.25 px/ms => 900,000px raw width) inside a 400px viewport
+        // Playhead is at 60,000ms centered at 200px => scrollOffsetPx = 200 - 15,000 = -14,800px
+        val slice = com.example.ui.editor.computeClipVisibleSlice(
+            startMs = 0L,
+            durationMs = 3_600_000L,
+            scrollOffsetPx = -14_800f,
+            pxPerMs = 0.25f,
+            viewportWidthPx = 400f
+        )
+        requireNotNull(slice)
+        assertEquals(900_000f, slice.rawWidthPx, 1f)
+        assertTrue(slice.leftClipped)
+        assertTrue(slice.rightClipped)
+        // Must fill the entire 400px viewport (+overscan), not shrink or disappear offscreen
+        assertEquals(424f, slice.visWidthPx, 1f)
+
+        // Small clip entirely inside viewport stays unclipped with exact 1:1 raw width
+        val inner = com.example.ui.editor.computeClipVisibleSlice(
+            startMs = 1_000L,
+            durationMs = 2_000L,
+            scrollOffsetPx = 50f,
+            pxPerMs = 0.05f,
+            viewportWidthPx = 400f
+        )
+        requireNotNull(inner)
+        assertTrue(!inner.leftClipped && !inner.rightClipped)
+        assertEquals(100f, inner.rawWidthPx, 0.1f)
+        assertEquals(100f, inner.visWidthPx, 0.1f)
+
+        assertEquals(250L, com.example.ui.editor.quantizeBucketStepMs(400L))
+        assertEquals(5_000L, com.example.ui.editor.quantizeBucketStepMs(15_000L))
+    }
 }
 
 

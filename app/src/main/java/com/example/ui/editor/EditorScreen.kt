@@ -100,6 +100,7 @@ import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import com.example.domain.engine.MediaProbeHelper
 import com.example.domain.model.AspectRatioPreset
+import com.example.domain.model.InvestigativeDocStyle
 import com.example.domain.model.InvestigativeToolType
 import com.example.domain.model.LowerThirdTemplate
 import com.example.domain.model.TrackType
@@ -129,6 +130,7 @@ fun EditorScreen(
 
     val project by viewModel.project.collectAsStateWithLifecycle()
     val selectedClipId by viewModel.selectedClipId.collectAsStateWithLifecycle()
+    val previewDraftClip by viewModel.previewDraftClip.collectAsStateWithLifecycle()
     val playheadMs by viewModel.playheadMs.collectAsStateWithLifecycle()
     val isPlaying by viewModel.isPlaying.collectAsStateWithLifecycle()
     val canUndo by viewModel.canUndo.collectAsStateWithLifecycle()
@@ -447,7 +449,7 @@ fun EditorScreen(
                         leadingIcon = { Icon(Icons.Default.AutoAwesome, null, tint = Color(0xFF2DD4BF)) },
                         onClick = {
                             showMediaMenu = false
-                            viewModel.addVfxClip(VfxEffectType.VOLUMETRIC_GOD_RAYS)
+                            viewModel.previewVfxEffect(VfxEffectType.VOLUMETRIC_GOD_RAYS)
                             activeToolSection = ProToolSection.VFX
                         }
                     )
@@ -456,7 +458,7 @@ fun EditorScreen(
                         leadingIcon = { Icon(Icons.Default.Search, null, tint = EmeraldAudio) },
                         onClick = {
                             showMediaMenu = false
-                            viewModel.addInvestigativeClip(InvestigativeToolType.NEWSPAPER_LOUPE)
+                            viewModel.previewInvestigativeStyle(InvestigativeDocStyle.CLASSIFIED_DOSSIER)
                             activeToolSection = ProToolSection.OVERLAY_PRO
                         }
                     )
@@ -687,6 +689,7 @@ fun EditorScreen(
             selectedClipId = selectedClipId,
             isPlaying = isPlaying,
             bypassAnimationPreview = beforeAfterBypassAnim,
+            previewDraftClip = previewDraftClip,
             onSelectClip = { viewModel.selectClip(it) },
             onDirectGesture = { id, dx, dy, scale, rot ->
                 viewModel.updateDirectCanvasGesture(id, dx, dy, scale, rot)
@@ -802,6 +805,7 @@ fun EditorScreen(
                 ExpandableInspectorSheet(
                     section = section,
                     selectedClip = selectedClip,
+                    previewDraftClip = previewDraftClip,
                     allClips = currentProject.clips,
                     playheadMs = playheadMs,
                     isBangla = isBangla,
@@ -815,14 +819,28 @@ fun EditorScreen(
                     onAddKeyframe = { id -> viewModel.addKeyframeAtPlayhead(id) },
                     onSeek = { viewModel.seekTo(it) },
                     onAddVfxClip = { eff -> viewModel.addVfxClip(eff) },
+                    onPreviewVfxEffect = { eff -> viewModel.previewVfxEffect(eff) },
                     onApplyTransitionToAll = { trIn, inDur, trOut, outDur ->
                         viewModel.applyTransitionToAllClips(trIn, inDur, trOut, outDur)
                     },
-                    onSwitchSection = { next -> activeToolSection = next },
+                    onSwitchSection = { next ->
+                        if (next != activeToolSection) viewModel.discardPreviewDraft()
+                        activeToolSection = next
+                    },
                     onAddChart = { cnt -> viewModel.addComparisonChartClip(cnt) },
                     onAddInvestigativeTool = { t -> viewModel.addInvestigativeClip(t) },
                     onAddInvestigativeStyle = { style -> viewModel.addInvestigativeClipWithStyle(style) },
                     onApplyInvestigativeStyle = { id, style -> viewModel.applyInvestigativeStyleToClip(id, style) },
+                    onPreviewInvestigativeStyle = { style -> viewModel.previewInvestigativeStyle(style) },
+                    onPreviewInvestigativeTool = { tool ->
+                        viewModel.previewInvestigativeStyle(
+                            InvestigativeDocStyle.defaultForTool(tool),
+                            overrideToolType = tool
+                        )
+                    },
+                    onUpdatePreviewDraft = { fn -> viewModel.updatePreviewDraftClip(fn) },
+                    onCommitPreviewDraft = { viewModel.commitPreviewDraftToTimeline() },
+                    onDiscardPreviewDraft = { viewModel.discardPreviewDraft() },
                     onOpenChartStudio = {
                         viewModel.ensureChartClipForStudio()?.let {
                             chartStudioClipId = it.id
@@ -847,7 +865,10 @@ fun EditorScreen(
                         viewModel.addAudioClip(null, "ভয়েসওভার রেকর্ড", isVoiceover = true, recordedPath = path, durationMs = dur)
                     },
                     onUpdateSpeed = { id, spd -> viewModel.updateClipPlaybackSpeed(id, spd) },
-                    onClose = { activeToolSection = null }
+                    onClose = {
+                        viewModel.discardPreviewDraft()
+                        activeToolSection = null
+                    }
                 )
             }
         }
@@ -916,7 +937,11 @@ fun EditorScreen(
             onDuplicate = { viewModel.duplicateSelectedClip() },
             onToggleLock = { selectedClip?.let { viewModel.toggleClipLock(it.id) } },
             onSelectSection = { sec ->
-                activeToolSection = if (activeToolSection == sec) null else sec
+                val next = if (activeToolSection == sec) null else sec
+                if (next != activeToolSection) {
+                    viewModel.discardPreviewDraft()
+                }
+                activeToolSection = next
             },
             onQuickAddText = { viewModel.addTextClip(LowerThirdTemplate.NONE) }
         )
@@ -1049,6 +1074,7 @@ fun EditorScreen(
                     selectedClipId = null,
                     isPlaying = isPlaying,
                     bypassAnimationPreview = beforeAfterBypassAnim,
+                    previewDraftClip = previewDraftClip,
                     onSelectClip = {},
                     onDirectGesture = { _, _, _, _, _ -> },
                     modifier = Modifier.fillMaxSize().padding(bottom = 54.dp)

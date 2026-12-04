@@ -768,6 +768,81 @@ class ExampleRobolectricTest {
             exportBmp.recycle()
         }
     }
+
+    @Test
+    fun `preview browsing styles and VFX never adds clips until explicitly committed`() {
+        val app = ApplicationProvider.getApplicationContext<android.app.Application>()
+        val repo = com.example.data.local.ProjectRepository(
+            com.example.data.local.StudioDatabase.getInstance(app).projectDao()
+        )
+        val baseVideo = TimelineClip(
+            trackType = TrackType.VIDEO,
+            title = "Main Video",
+            startMs = 0L,
+            durationMs = 10_000L
+        )
+        val proj = StudioProject(name = "Preview Browse Test", totalDurationMs = 10_000L, clips = listOf(baseVideo))
+        kotlinx.coroutines.runBlocking { repo.saveProject(proj) }
+
+        val vm = com.example.ui.editor.EditorViewModel(app)
+        vm.loadProject(proj.id)
+        val startDeadline = System.currentTimeMillis() + 3000L
+        while (vm.project.value == null && System.currentTimeMillis() < startDeadline) {
+            org.robolectric.Shadows.shadowOf(android.os.Looper.getMainLooper()).idle()
+            Thread.sleep(15)
+        }
+        assertEquals(1, vm.project.value?.clips?.size)
+
+        // Browse multiple investigative styles & tools while Video clip is selected -> 0 clips added!
+        vm.previewInvestigativeStyle(com.example.domain.model.InvestigativeDocStyle.BREAKING_NEWS_TICKER)
+        vm.previewInvestigativeStyle(com.example.domain.model.InvestigativeDocStyle.TERMINAL_CYBER_BREACH)
+        vm.previewInvestigativeStyle(
+            com.example.domain.model.InvestigativeDocStyle.VOX_GLASS_STAT_CARD,
+            overrideToolType = com.example.domain.model.InvestigativeToolType.STAT_YEAR_COUNTER
+        )
+        assertEquals(1, vm.project.value?.clips?.size)
+        assertEquals(
+            com.example.domain.model.InvestigativeDocStyle.VOX_GLASS_STAT_CARD,
+            vm.previewDraftClip.value?.investigativeConfig?.stylePreset
+        )
+
+        // Discard preview -> timeline remains untouched
+        vm.discardPreviewDraft()
+        assertEquals(null, vm.previewDraftClip.value)
+        assertEquals(1, vm.project.value?.clips?.size)
+
+        // Browse multiple VFX effects -> 0 clips added until committed
+        vm.previewVfxEffect(com.example.domain.model.VfxEffectType.VOLUMETRIC_GOD_RAYS)
+        vm.previewVfxEffect(com.example.domain.model.VfxEffectType.CINEMA_RAIN)
+        vm.previewVfxEffect(com.example.domain.model.VfxEffectType.CHROMATIC_ABERRATION)
+        assertEquals(1, vm.project.value?.clips?.size)
+        assertEquals(
+            com.example.domain.model.VfxEffectType.CHROMATIC_ABERRATION,
+            vm.previewDraftClip.value?.vfxConfig?.effectType
+        )
+
+        // Commit once -> adds ONLY the single selected effect clip
+        vm.commitPreviewDraftToTimeline()
+        assertEquals(null, vm.previewDraftClip.value)
+        assertEquals(2, vm.project.value?.clips?.size)
+        assertEquals(
+            com.example.domain.model.VfxEffectType.CHROMATIC_ABERRATION,
+            vm.project.value?.clips?.last()?.vfxConfig?.effectType
+        )
+
+        // Switching tool type while investigative clip is selected updates in place instead of adding new clip
+        vm.addInvestigativeClip(com.example.domain.model.InvestigativeToolType.NEWSPAPER_LOUPE)
+        assertEquals(3, vm.project.value?.clips?.size)
+        vm.previewInvestigativeStyle(
+            com.example.domain.model.InvestigativeDocStyle.BLACK_BAR_REDACTION,
+            overrideToolType = com.example.domain.model.InvestigativeToolType.REDACTION_CENSOR
+        )
+        assertEquals(3, vm.project.value?.clips?.size)
+        assertEquals(
+            com.example.domain.model.InvestigativeToolType.REDACTION_CENSOR,
+            vm.project.value?.clips?.last()?.investigativeConfig?.toolType
+        )
+    }
 }
 
 

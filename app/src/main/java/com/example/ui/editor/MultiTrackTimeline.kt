@@ -1,5 +1,11 @@
 package com.example.ui.editor
 
+import android.content.Context
+import android.graphics.Bitmap
+import android.media.MediaMetadataRetriever
+import android.net.Uri
+import android.os.Build
+import android.util.LruCache
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.Canvas
 import androidx.compose.foundation.background
@@ -12,7 +18,6 @@ import androidx.compose.foundation.layout.Arrangement
 import androidx.compose.foundation.layout.Box
 import androidx.compose.foundation.layout.BoxWithConstraints
 import androidx.compose.foundation.layout.Column
-import androidx.compose.foundation.layout.PaddingValues
 import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxHeight
@@ -37,7 +42,6 @@ import androidx.compose.material.icons.filled.Audiotrack
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.BarChart
-import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.Diamond
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
@@ -58,6 +62,7 @@ import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.mutableFloatStateOf
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.remember
@@ -69,17 +74,22 @@ import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
 import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.Color
 import androidx.compose.ui.graphics.Path
+import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
+import androidx.compose.ui.graphics.drawscope.clipRect
 import androidx.compose.ui.input.pointer.PointerEventPass
 import androidx.compose.ui.input.pointer.pointerInput
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.IntOffset
+import androidx.compose.ui.unit.IntSize
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.example.domain.engine.MediaProbeHelper
@@ -102,9 +112,103 @@ import com.example.ui.theme.TrackMusicColor
 import com.example.ui.theme.TrackTextColor
 import com.example.ui.theme.TrackVideoColor
 import com.example.ui.theme.TrackVoiceColor
+import kotlinx.coroutines.Dispatchers
+import kotlinx.coroutines.delay
+import kotlinx.coroutines.sync.Semaphore
+import kotlinx.coroutines.sync.withPermit
+import kotlinx.coroutines.withContext
 import kotlin.math.abs
+import kotlin.math.floor
 import kotlin.math.roundToInt
 import kotlin.math.sin
+
+internal const val TIMELINE_MIN_ZOOM_DP_PER_SEC = 0.02f
+internal const val TIMELINE_MAX_ZOOM_DP_PER_SEC = 420f
+
+internal data class ClipVisibleSlice(
+    val rawLeftPx: Float,
+    val rawWidthPx: Float,
+    val rawRightPx: Float,
+    val visLeftPx: Float,
+    val visRightPx: Float,
+    val visWidthPx: Float,
+    val leftClipped: Boolean,
+    val rightClipped: Boolean
+)
+
+internal fun computeClipVisibleSlice(
+    startMs: Long,
+    durationMs: Long,
+    scrollOffsetPx: Float,
+    pxPerMs: Float,
+    viewportWidthPx: Float,
+    overscanPx: Float = 12f
+): ClipVisibleSlice? {
+    val rawLeftPx = scrollOffsetPx + (startMs * pxPerMs)
+    val rawWidthPx = (durationMs * pxPerMs).coerceAtLeast(3f)
+    val rawRightPx = rawLeftPx + rawWidthPx
+    if (rawRightPx < -overscanPx || rawLeftPx > viewportWidthPx + overscanPx) return null
+    val visLeftPx = rawLeftPx.coerceIn(-overscanPx, viewportWidthPx + overscanPx)
+    val visRightPx = rawRightPx.coerceIn(visLeftPx, viewportWidthPx + overscanPx)
+    val visWidthPx = (visRightPx - visLeftPx).coerceAtLeast(3f)
+    return ClipVisibleSlice(
+        rawLeftPx = rawLeftPx,
+        rawWidthPx = rawWidthPx,
+        rawRightPx = rawRightPx,
+        visLeftPx = visLeftPx,
+        visRightPx = visRightPx,
+        visWidthPx = visWidthPx,
+        leftClipped = visLeftPx > rawLeftPx + 1.5f,
+        rightClipped = visRightPx < rawRightPx - 1.5f
+    )
+}
+
+internal object TimelineThumbnailCache {
+    private val cache = object : LruCache<String, Bitmap>(56) {}
+    private val decodeSemaphore = Semaphore(2)
+
+    fun keyFor(uriString: String, bucketMs: Long): String = "${uriString.hashCode()}_$bucketMs"
+
+    fun get(uriString: String, bucketMs: Long): Bitmap? = cache.get(keyFor(uriString, bucketMs))
+
+    suspend fun loadFrame(context: Context, uriString: String, sourceMs: Long, bucketMs: Long): Bitmap? {
+        val key = keyFor(uriString, bucketMs)
+        cache.get(key)?.let { return it }
+        return decodeSemaphore.withPermit {
+            cache.get(key)?.let { return@withPermit it }
+            withContext(Dispatchers.IO) {
+                var retriever: MediaMetadataRetriever? = null
+                try {
+                    retriever = MediaMetadataRetriever()
+                    retriever.setDataSource(context, Uri.parse(uriString))
+                    val us = (sourceMs.coerceAtLeast(0L) * 1000L)
+                    val frame = if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.O_MR1) {
+                        retriever.getScaledFrameAtTime(
+                            us,
+                            MediaMetadataRetriever.OPTION_CLOSEST_SYNC,
+                            96,
+                            56
+                        )
+                    } else {
+                        retriever.getFrameAtTime(us, MediaMetadataRetriever.OPTION_CLOSEST_SYNC)?.let { full ->
+                            Bitmap.createScaledBitmap(full, 96, 56, true).also {
+                                if (it !== full) full.recycle()
+                            }
+                        }
+                    }
+                    if (frame != null) {
+                        cache.put(key, frame)
+                    }
+                    frame
+                } catch (_: Throwable) {
+                    null
+                } finally {
+                    runCatching { retriever?.release() }
+                }
+            }
+        }
+    }
+}
 
 private data class TimelineLaneRow(
     val layer: TrackLayerState,
@@ -300,7 +404,12 @@ fun MultiTrackTimeline(
                             verticalAlignment = Alignment.CenterVertically
                         ) {
                             Surface(
-                                onClick = { pxPerSecDp = (pxPerSecDp * 0.68f).coerceIn(0.02f, 220f) },
+                                onClick = {
+                                    pxPerSecDp = (pxPerSecDp * 0.68f).coerceIn(
+                                        TIMELINE_MIN_ZOOM_DP_PER_SEC,
+                                        TIMELINE_MAX_ZOOM_DP_PER_SEC
+                                    )
+                                },
                                 color = StudioSurfaceElevated,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, StudioBorder),
@@ -313,7 +422,10 @@ fun MultiTrackTimeline(
                             Surface(
                                 onClick = {
                                     val totalSec = (project.totalDurationMs / 1000f).coerceAtLeast(2f)
-                                    val fitDp = (timelineViewportWidthDp.value * 0.86f / totalSec).coerceIn(0.02f, 140f)
+                                    val fitDp = (timelineViewportWidthDp.value * 0.86f / totalSec).coerceIn(
+                                        TIMELINE_MIN_ZOOM_DP_PER_SEC,
+                                        140f
+                                    )
                                     pxPerSecDp = fitDp
                                 },
                                 color = Color(0xFF282213),
@@ -334,7 +446,12 @@ fun MultiTrackTimeline(
                                 }
                             }
                             Surface(
-                                onClick = { pxPerSecDp = (pxPerSecDp * 1.45f).coerceIn(0.02f, 220f) },
+                                onClick = {
+                                    pxPerSecDp = (pxPerSecDp * 1.45f).coerceIn(
+                                        TIMELINE_MIN_ZOOM_DP_PER_SEC,
+                                        TIMELINE_MAX_ZOOM_DP_PER_SEC
+                                    )
+                                },
                                 color = StudioSurfaceElevated,
                                 shape = CircleShape,
                                 border = BorderStroke(1.dp, StudioBorder),
@@ -401,7 +518,10 @@ fun MultiTrackTimeline(
                                         }
                                         val zoom = event.calculateZoom()
                                         if (zoom.isFinite() && zoom in 0.2f..5f && abs(zoom - 1f) > 0.001f) {
-                                            pxPerSecDp = (pxPerSecDp * zoom).coerceIn(0.02f, 220f)
+                                            pxPerSecDp = (pxPerSecDp * zoom).coerceIn(
+                                                TIMELINE_MIN_ZOOM_DP_PER_SEC,
+                                                TIMELINE_MAX_ZOOM_DP_PER_SEC
+                                            )
                                         }
                                         event.changes.forEach { it.consume() }
                                     } else {
@@ -438,7 +558,7 @@ fun MultiTrackTimeline(
                         }
                 ) {
                     Column(modifier = Modifier.fillMaxSize()) {
-                        // Top Timecode Ruler (exact 1:1 scale across seconds, minutes, and hours)
+                        // Top Timecode Ruler (exact 1:1 scale across sub-seconds, seconds, minutes, and hours)
                         val tickStepSec = when {
                             pxPerSecDp < 0.08f -> 1800
                             pxPerSecDp < 0.25f -> 600
@@ -449,7 +569,8 @@ fun MultiTrackTimeline(
                             pxPerSecDp < 14f -> 15
                             pxPerSecDp < 24f -> 10
                             pxPerSecDp < 42f -> 5
-                            else -> 2
+                            pxPerSecDp < 110f -> 2
+                            else -> 1
                         }
                         val minorStep = when {
                             tickStepSec >= 1800 -> 300
@@ -486,14 +607,18 @@ fun MultiTrackTimeline(
                                         )
                                     }
                                     if (minorStep == 1 && pxPerSecDp >= 24f) {
-                                        val halfX = x + 500f * pxPerMs
-                                        if (halfX in -20f..(size.width + 20f)) {
-                                            drawLine(
-                                                color = TextMuted.copy(alpha = 0.25f),
-                                                start = Offset(halfX, size.height * 0.78f),
-                                                end = Offset(halfX, size.height),
-                                                strokeWidth = 1.2f
-                                            )
+                                        val subdivisions = if (pxPerSecDp >= 160f) 5 else 2
+                                        val stepMs = 1000f / subdivisions
+                                        for (sub in 1 until subdivisions) {
+                                            val subX = x + (sub * stepMs * pxPerMs)
+                                            if (subX in -20f..(size.width + 20f)) {
+                                                drawLine(
+                                                    color = TextMuted.copy(alpha = if (subdivisions == 5) 0.32f else 0.25f),
+                                                    start = Offset(subX, size.height * 0.76f),
+                                                    end = Offset(subX, size.height),
+                                                    strokeWidth = 1.2f
+                                                )
+                                            }
                                         }
                                     }
                                 }
@@ -540,6 +665,8 @@ fun MultiTrackTimeline(
                                     selectedClipId = selectedClipId,
                                     scrollOffsetPx = scrollOffsetPx,
                                     pxPerMs = pxPerMs,
+                                    viewportWidthPx = timelineViewportPx,
+                                    isPinching = isPinching,
                                     onSelectClip = onSelectClip,
                                     onMoveClip = onMoveClip,
                                     onTrimClip = onTrimClip
@@ -796,36 +923,81 @@ private fun TimelineTrackClipsRow(
     selectedClipId: String?,
     scrollOffsetPx: Float,
     pxPerMs: Float,
+    viewportWidthPx: Float,
+    isPinching: Boolean,
     onSelectClip: (String?) -> Unit,
     onMoveClip: (String, Long) -> Unit,
     onTrimClip: (String, Long, Long) -> Unit
 ) {
     val trackColor = trackColorFor(layer.trackType)
     val density = LocalDensity.current
+    val context = LocalContext.current
     val currentPxPerMs by rememberUpdatedState(pxPerMs)
+    val filmTileWidthPx = with(density) { 44.dp.toPx() }.coerceAtLeast(36f)
 
     Box(
         modifier = Modifier
             .fillMaxWidth()
             .height(40.dp)
+            .clipToBounds()
             .background(Color(0xFF0E131F).copy(alpha = 0.65f))
             .alpha(if (layer.isVisible) 1f else 0.4f)
     ) {
         clips.forEach { clip ->
-            val leftPx = scrollOffsetPx + (clip.startMs * pxPerMs)
-            // Exact 1:1 visual width matching the ruler ticks without artificial 42px overhang
-            val rawWidthPx = (clip.durationMs * pxPerMs).coerceAtLeast(3f)
-            val widthDp = with(density) { rawWidthPx.toDp() }
+            val slice = computeClipVisibleSlice(
+                startMs = clip.startMs,
+                durationMs = clip.durationMs,
+                scrollOffsetPx = scrollOffsetPx,
+                pxPerMs = pxPerMs,
+                viewportWidthPx = viewportWidthPx
+            ) ?: return@forEach
+
+            val visWidthDp = with(density) { slice.visWidthPx.toDp() }
             val isSelected = clip.id == selectedClipId
             val locked = clip.isLocked || layer.isLocked
             val latestClip by rememberUpdatedState(clip)
+            val clipShape = RoundedCornerShape(
+                topStart = if (slice.leftClipped) 0.dp else 6.dp,
+                bottomStart = if (slice.leftClipped) 0.dp else 6.dp,
+                topEnd = if (slice.rightClipped) 0.dp else 6.dp,
+                bottomEnd = if (slice.rightClipped) 0.dp else 6.dp
+            )
+
+            // Video filmstrip thumbnail prefetcher for visible zoomed slices
+            var filmRevision by remember(clip.id) { mutableIntStateOf(0) }
+            val videoUri = clip.mediaSource?.takeIf { it.isVideo }?.uriString
+            val tileDurationMs = if (pxPerMs > 0f) (filmTileWidthPx / pxPerMs).toLong().coerceAtLeast(150L) else 4000L
+            val quantizedBucketStepMs = quantizeBucketStepMs(tileDurationMs)
+            val visibleStartLocalMs = (((slice.visLeftPx - slice.rawLeftPx).coerceAtLeast(0f)) / pxPerMs).toLong()
+            val visibleEndLocalMs = (((slice.visRightPx - slice.rawLeftPx).coerceAtLeast(0f)) / pxPerMs).toLong()
+            val firstTileIdx = (visibleStartLocalMs / tileDurationMs).toInt().coerceAtLeast(0)
+            val lastTileIdx = ((visibleEndLocalMs / tileDurationMs).toInt()).coerceIn(firstTileIdx, firstTileIdx + 14)
+
+            if (layer.trackType == TrackType.VIDEO && videoUri != null && slice.rawWidthPx >= 36f) {
+                LaunchedEffect(clip.id, videoUri, firstTileIdx, lastTileIdx, quantizedBucketStepMs, isPinching) {
+                    if (isPinching) delay(110L) else delay(25L)
+                    var decodedAny = false
+                    for (idx in firstTileIdx..lastTileIdx) {
+                        val centerLocalMs = ((idx + 0.5f) * tileDurationMs).toLong().coerceIn(0L, clip.durationMs)
+                        val sourceMs = clip.computeSourcePositionMs(clip.startMs + centerLocalMs)
+                        val bucketMs = (sourceMs / quantizedBucketStepMs) * quantizedBucketStepMs
+                        if (TimelineThumbnailCache.get(videoUri, bucketMs) == null) {
+                            val bmp = TimelineThumbnailCache.loadFrame(context, videoUri, sourceMs, bucketMs)
+                            if (bmp != null) decodedAny = true
+                        }
+                    }
+                    if (decodedAny) {
+                        filmRevision++
+                    }
+                }
+            }
 
             Box(
                 modifier = Modifier
-                    .offset { IntOffset(leftPx.roundToInt(), 3) }
-                    .width(widthDp)
+                    .offset { IntOffset(slice.visLeftPx.roundToInt(), 3) }
+                    .width(visWidthDp)
                     .height(34.dp)
-                    .clip(RoundedCornerShape(6.dp))
+                    .clip(clipShape)
                     .background(trackColor.copy(alpha = if (isSelected) 0.96f else 0.72f))
                     .border(
                         width = if (isSelected) 2.dp else 1.dp,
@@ -834,7 +1006,7 @@ private fun TimelineTrackClipsRow(
                             locked -> AmberDocumentary.copy(alpha = 0.4f)
                             else -> Color.White.copy(alpha = 0.22f)
                         },
-                        shape = RoundedCornerShape(6.dp)
+                        shape = clipShape
                     )
                     .clickable { onSelectClip(clip.id) }
                     .pointerInput(clip.id, locked) {
@@ -857,29 +1029,115 @@ private fun TimelineTrackClipsRow(
                     }
                     .testTag("timeline_clip_${clip.id}")
             ) {
-                // Waveform & Smooth Auto-Ducking curve for audio/video tracks
-                if (layer.trackType == TrackType.VOICEOVER || layer.trackType == TrackType.MUSIC ||
-                    (layer.trackType == TrackType.VIDEO && clip.mediaSource?.isVideo == true)
-                ) {
-                    val voClips = allProjectClips.filter { it.trackType == TrackType.VOICEOVER && !it.isHidden }
-                    Canvas(modifier = Modifier.fillMaxSize()) {
-                        val bars = (size.width / 5f).toInt().coerceIn(8, 120)
-                        val step = size.width / bars
+                val voClips = remember(allProjectClips) {
+                    allProjectClips.filter { it.trackType == TrackType.VOICEOVER && !it.isHidden }
+                }
+
+                // 1. Zoom-locked Video Filmstrip Thumbnails + Cut-Grid Notches + Time-Locked Audio Waveform
+                Canvas(modifier = Modifier.fillMaxSize()) {
+                    val revTouch = filmRevision // subscribe to newly cached frames
+                    val leftLocalOffsetPx = (slice.visLeftPx - slice.rawLeftPx).coerceAtLeast(0f)
+
+                    // Video filmstrip tiles expanding 1:1 with zoom
+                    if (layer.trackType == TrackType.VIDEO && videoUri != null && slice.rawWidthPx >= 36f && revTouch >= 0) {
+                        for (idx in firstTileIdx..lastTileIdx) {
+                            val tileRawLeft = slice.rawLeftPx + (idx * filmTileWidthPx)
+                            val tileX = tileRawLeft - slice.visLeftPx
+                            if (tileX > size.width || tileX + filmTileWidthPx < 0f) continue
+                            val centerLocalMs = ((idx + 0.5f) * tileDurationMs).toLong().coerceIn(0L, clip.durationMs)
+                            val sourceMs = clip.computeSourcePositionMs(clip.startMs + centerLocalMs)
+                            val bucketMs = (sourceMs / quantizedBucketStepMs) * quantizedBucketStepMs
+                            val bmp = TimelineThumbnailCache.get(videoUri, bucketMs)
+                            val drawW = minOf(filmTileWidthPx, (slice.rawRightPx - tileRawLeft).coerceAtLeast(0f))
+                            if (drawW > 2f) {
+                                if (bmp != null && !bmp.isRecycled) {
+                                    clipRect(
+                                        left = tileX.coerceAtLeast(0f),
+                                        top = 0f,
+                                        right = (tileX + drawW).coerceAtMost(size.width),
+                                        bottom = size.height
+                                    ) {
+                                        drawImage(
+                                            image = bmp.asImageBitmap(),
+                                            dstOffset = IntOffset(tileX.roundToInt(), 0),
+                                            dstSize = IntSize(filmTileWidthPx.roundToInt().coerceAtLeast(1), size.height.roundToInt().coerceAtLeast(1)),
+                                            alpha = 0.62f
+                                        )
+                                    }
+                                }
+                                // Crisp filmstrip divider notch aligned to zoom time
+                                if (tileX in 1f..(size.width - 1f)) {
+                                    drawLine(
+                                        color = Color.Black.copy(alpha = 0.48f),
+                                        start = Offset(tileX, 0f),
+                                        end = Offset(tileX, size.height),
+                                        strokeWidth = 1.3f
+                                    )
+                                }
+                            }
+                        }
+                        // Dark top scrim so clip label stays legible over video frames
+                        drawRect(
+                            brush = Brush.verticalGradient(
+                                listOf(Color.Black.copy(alpha = 0.42f), Color.Transparent)
+                            ),
+                            size = Size(size.width, size.height * 0.6f)
+                        )
+                    } else if (slice.rawWidthPx >= 64f) {
+                        // Subtle time-locked cut-grid notches inside non-video clips (Text/Graphics/VFX/Adjust)
+                        val gridStepMs = when {
+                            pxPerMs >= 0.14f -> 500L
+                            pxPerMs >= 0.045f -> 1000L
+                            pxPerMs >= 0.014f -> 5000L
+                            else -> 15_000L
+                        }
+                        val firstNotchMs = (visibleStartLocalMs / gridStepMs) * gridStepMs
+                        var notchMs = firstNotchMs
+                        var safety = 0
+                        while (notchMs <= visibleEndLocalMs + gridStepMs && safety < 140) {
+                            val nx = (notchMs * pxPerMs) - leftLocalOffsetPx
+                            if (nx in 2f..(size.width - 2f)) {
+                                drawLine(
+                                    color = Color.White.copy(alpha = 0.16f),
+                                    start = Offset(nx, size.height * 0.72f),
+                                    end = Offset(nx, size.height),
+                                    strokeWidth = 1.2f
+                                )
+                            }
+                            notchMs += gridStepMs
+                            safety++
+                        }
+                    }
+
+                    // Time-locked Audio Waveform & Auto-Ducking envelope (expands 1:1 when zooming in!)
+                    if (layer.trackType == TrackType.VOICEOVER || layer.trackType == TrackType.MUSIC ||
+                        (layer.trackType == TrackType.VIDEO && clip.mediaSource?.isVideo == true)
+                    ) {
+                        val stepPx = 5.5f
+                        val count = (size.width / stepPx).toInt().coerceIn(4, 240)
                         val duckPath = Path()
-                        for (i in 0 until bars) {
-                            val norm = i.toFloat() / bars
-                            val tMs = clip.startMs + (norm * clip.durationMs).toLong()
+                        for (i in 0 until count) {
+                            val x = i * stepPx + 1.5f
+                            val localMs = ((leftLocalOffsetPx + x) / pxPerMs).toLong().coerceIn(0L, clip.durationMs)
+                            val tTimelineMs = clip.startMs + localMs
+                            val sourceBin = ((clip.trimStartMs + localMs) / 45L)
                             val isDucked = layer.trackType == TrackType.MUSIC && clip.audioConfig.autoDuckingEnabled &&
-                                voClips.any { tMs in (it.startMs - 200L)..(it.endMs + 250L) }
+                                voClips.any { tTimelineMs in (it.startMs - 200L)..(it.endMs + 250L) }
                             val duckMult = if (isDucked) clip.audioConfig.duckingFloor else 1f
-                            val wave = (0.28f + 0.62f * abs(sin((i + clip.audioConfig.waveformSeed) * 0.75f))) * duckMult
-                            val barH = size.height * wave * (if (clip.audioConfig.isMuted) 0.15f else 0.72f)
-                            val x = i * step + step * 0.3f
+                            val waveSeed = clip.audioConfig.waveformSeed
+                            val envelope = 0.55f + 0.45f * sin((sourceBin + waveSeed) * 0.13f)
+                            val detail = abs(sin((sourceBin * 0.67f) + waveSeed * 0.41f))
+                            val wave = (0.22f + 0.68f * detail * envelope) * duckMult
+                            val maxWaveH = if (layer.trackType == TrackType.VIDEO) size.height * 0.42f else size.height * 0.74f
+                            val barH = maxWaveH * wave * (if (clip.audioConfig.isMuted) 0.16f else 1f)
+                            val centerY = if (layer.trackType == TrackType.VIDEO) size.height * 0.74f else size.height * 0.5f
                             drawLine(
-                                color = Color.White.copy(alpha = if (clip.audioConfig.isMuted) 0.16f else if (isDucked) 0.30f else 0.55f),
-                                start = Offset(x, (size.height - barH) / 2f),
-                                end = Offset(x, (size.height + barH) / 2f),
-                                strokeWidth = 2f
+                                color = Color.White.copy(
+                                    alpha = if (clip.audioConfig.isMuted) 0.16f else if (isDucked) 0.30f else 0.58f
+                                ),
+                                start = Offset(x, centerY - barH / 2f),
+                                end = Offset(x, centerY + barH / 2f),
+                                strokeWidth = 2.1f
                             )
                             val envY = size.height * (1f - duckMult * 0.72f)
                             if (i == 0) duckPath.moveTo(x, envY) else duckPath.lineTo(x, envY)
@@ -890,11 +1148,11 @@ private fun TimelineTrackClipsRow(
                     }
                 }
 
-                // Sticky clip title + duration + speed + audio badges
+                // 2. Sticky clip title + duration + speed + audio badges (pinned inside visible slice)
                 val stickyPadDp = with(density) {
-                    (-leftPx).coerceIn(0f, (rawWidthPx - 90f).coerceAtLeast(0f)).toDp()
+                    (0f - slice.visLeftPx).coerceIn(0f, (slice.visWidthPx - 92f).coerceAtLeast(0f)).toDp()
                 }
-                if (rawWidthPx >= 24f) {
+                if (slice.visWidthPx >= 24f) {
                     Row(
                         modifier = Modifier
                             .fillMaxSize()
@@ -911,15 +1169,15 @@ private fun TimelineTrackClipsRow(
                             overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f, fill = false)
                         )
-                        if (rawWidthPx >= 86f) {
+                        if (slice.visWidthPx >= 86f) {
                             Text(
                                 text = MediaProbeHelper.formatDurationReadable(clip.durationMs),
                                 fontSize = 9.sp,
-                                color = TextPrimary.copy(alpha = 0.8f),
+                                color = TextPrimary.copy(alpha = 0.85f),
                                 maxLines = 1
                             )
                         }
-                        if (abs(clip.playbackSpeed - 1.0f) > 0.05f && rawWidthPx >= 115f) {
+                        if (abs(clip.playbackSpeed - 1.0f) > 0.05f && slice.visWidthPx >= 115f) {
                             Text(
                                 text = "%.1fx".format(clip.playbackSpeed),
                                 fontSize = 9.sp,
@@ -949,83 +1207,93 @@ private fun TimelineTrackClipsRow(
                 }
             }
 
-            // Flanking 15.dp Left & Right Trim/Stretch Handles when selected & unlocked
-            // Anchored strictly at exact leftPx and leftPx+rawWidthPx so clip width remains 1:1 with ruler!
+            // 3. Flanking 15.dp Left & Right Trim/Stretch Handles when selected & unlocked
+            // Anchored strictly at exact rawLeftPx and rawRightPx so clip width remains 1:1 with ruler!
             if (isSelected && !locked) {
                 val handleWidthPx = with(density) { 15.dp.toPx() }
-                // Left trim handle
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset((leftPx - handleWidthPx).roundToInt(), 2) }
-                        .width(15.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
-                        .background(AmberDocumentary)
-                        .pointerInput(clip.id) {
-                            var initStart = 0L
-                            var initEnd = 0L
-                            var accum = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    initStart = latestClip.startMs
-                                    initEnd = latestClip.endMs
-                                    accum = 0f
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    accum += dragAmount
-                                    val deltaMs = (accum / currentPxPerMs).toLong()
-                                    val nextStart = (initStart + deltaMs).coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
-                                    onTrimClip(
-                                        latestClip.id,
-                                        nextStart,
-                                        (initEnd - nextStart).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
-                                    )
-                                }
-                            )
-                        }
-                        .testTag("clip_left_trim_handle"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
+                if ((slice.rawLeftPx - handleWidthPx) in -24f..(viewportWidthPx + 24f)) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset((slice.rawLeftPx - handleWidthPx).roundToInt(), 2) }
+                            .width(15.dp)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(topStart = 6.dp, bottomStart = 6.dp))
+                            .background(AmberDocumentary)
+                            .pointerInput(clip.id) {
+                                var initStart = 0L
+                                var initEnd = 0L
+                                var accum = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        initStart = latestClip.startMs
+                                        initEnd = latestClip.endMs
+                                        accum = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        accum += dragAmount
+                                        val deltaMs = (accum / currentPxPerMs).toLong()
+                                        val nextStart = (initStart + deltaMs).coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
+                                        onTrimClip(
+                                            latestClip.id,
+                                            nextStart,
+                                            (initEnd - nextStart).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                                        )
+                                    }
+                                )
+                            }
+                            .testTag("clip_left_trim_handle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
+                    }
                 }
 
-                // Right stretch/trim handle
-                Box(
-                    modifier = Modifier
-                        .offset { IntOffset((leftPx + rawWidthPx).roundToInt(), 2) }
-                        .width(15.dp)
-                        .height(36.dp)
-                        .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
-                        .background(AmberDocumentary)
-                        .pointerInput(clip.id) {
-                            var initDur = 0L
-                            var accum = 0f
-                            detectHorizontalDragGestures(
-                                onDragStart = {
-                                    initDur = latestClip.durationMs
-                                    accum = 0f
-                                },
-                                onHorizontalDrag = { change, dragAmount ->
-                                    change.consume()
-                                    accum += dragAmount
-                                    val deltaMs = (accum / currentPxPerMs).toLong()
-                                    onTrimClip(
-                                        latestClip.id,
-                                        latestClip.startMs,
-                                        (initDur + deltaMs).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
-                                    )
-                                }
-                            )
-                        }
-                        .testTag("clip_right_trim_handle"),
-                    contentAlignment = Alignment.Center
-                ) {
-                    Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
+                if (slice.rawRightPx in -24f..(viewportWidthPx + 24f)) {
+                    Box(
+                        modifier = Modifier
+                            .offset { IntOffset(slice.rawRightPx.roundToInt(), 2) }
+                            .width(15.dp)
+                            .height(36.dp)
+                            .clip(RoundedCornerShape(topEnd = 6.dp, bottomEnd = 6.dp))
+                            .background(AmberDocumentary)
+                            .pointerInput(clip.id) {
+                                var initDur = 0L
+                                var accum = 0f
+                                detectHorizontalDragGestures(
+                                    onDragStart = {
+                                        initDur = latestClip.durationMs
+                                        accum = 0f
+                                    },
+                                    onHorizontalDrag = { change, dragAmount ->
+                                        change.consume()
+                                        accum += dragAmount
+                                        val deltaMs = (accum / currentPxPerMs).toLong()
+                                        onTrimClip(
+                                            latestClip.id,
+                                            latestClip.startMs,
+                                            (initDur + deltaMs).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                                        )
+                                    }
+                                )
+                            }
+                            .testTag("clip_right_trim_handle"),
+                        contentAlignment = Alignment.Center
+                    ) {
+                        Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
+                    }
                 }
             }
         }
     }
+}
+
+internal fun quantizeBucketStepMs(rawTileDurationMs: Long): Long = when {
+    rawTileDurationMs >= 30_000L -> 15_000L
+    rawTileDurationMs >= 10_000L -> 5_000L
+    rawTileDurationMs >= 3_000L -> 1_500L
+    rawTileDurationMs >= 1_000L -> 500L
+    else -> 250L
 }
 
 private fun trackColorFor(trackType: TrackType): Color = when (trackType) {

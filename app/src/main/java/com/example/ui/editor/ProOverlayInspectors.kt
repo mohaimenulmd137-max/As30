@@ -179,10 +179,18 @@ fun TransitionStudioInspector(
 @Composable
 fun VfxStudioInspector(
     clip: TimelineClip?,
+    previewDraftClip: TimelineClip? = null,
     isBangla: Boolean,
     onAddVfxClip: (VfxEffectType) -> Unit,
+    onPreviewVfxEffect: (VfxEffectType) -> Unit = onAddVfxClip,
+    onUpdatePreviewDraft: ((TimelineClip) -> TimelineClip) -> Unit = {},
+    onCommitPreviewDraft: () -> Unit = {},
+    onDiscardPreviewDraft: () -> Unit = {},
     onUpdateClip: (String, (TimelineClip) -> TimelineClip) -> Unit
 ) {
+    val activeVfxClip = clip?.takeIf { it.vfxConfig != null } ?: previewDraftClip?.takeIf { it.vfxConfig != null }
+    val isPreviewMode = clip?.vfxConfig == null && previewDraftClip?.vfxConfig != null
+
     Row(
         modifier = Modifier.fillMaxWidth(),
         horizontalArrangement = Arrangement.SpaceBetween,
@@ -195,7 +203,7 @@ fun VfxStudioInspector(
             fontWeight = FontWeight.Bold
         )
         Surface(
-            onClick = { onAddVfxClip(VfxEffectType.VOLUMETRIC_GOD_RAYS) },
+            onClick = { onAddVfxClip(activeVfxClip?.vfxConfig?.effectType ?: VfxEffectType.VOLUMETRIC_GOD_RAYS) },
             color = CyanPlayhead.copy(alpha = 0.16f),
             shape = RoundedCornerShape(8.dp),
             border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.65f))
@@ -210,9 +218,18 @@ fun VfxStudioInspector(
         }
     }
 
+    if (isPreviewMode && activeVfxClip != null) {
+        PreviewDraftActionBanner(
+            title = activeVfxClip.title,
+            isBangla = isBangla,
+            onCommit = onCommitPreviewDraft,
+            onDiscard = onDiscardPreviewDraft
+        )
+    }
+
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(VfxEffectType.entries.filter { it != VfxEffectType.NONE }, key = { it.name }) { effect ->
-            val active = clip?.vfxConfig?.effectType == effect
+            val active = activeVfxClip?.vfxConfig?.effectType == effect
             FilterChip(
                 selected = active,
                 onClick = {
@@ -224,7 +241,7 @@ fun VfxStudioInspector(
                             )
                         }
                     } else {
-                        onAddVfxClip(effect)
+                        onPreviewVfxEffect(effect)
                     }
                 },
                 label = { Text(if (isBangla) effect.labelBn else effect.labelEn, style = MaterialTheme.typography.labelSmall) },
@@ -237,15 +254,19 @@ fun VfxStudioInspector(
         }
     }
 
-    if (clip?.vfxConfig != null) {
-        val vfx = clip.vfxConfig
+    if (activeVfxClip?.vfxConfig != null) {
+        val vfx = activeVfxClip.vfxConfig
         InspectorSlider(
             label = if (isBangla) "VFX তীব্রতা (Intensity)" else "VFX Intensity",
             value = vfx.intensity,
             range = 0.05f..1f,
             valueText = "${(vfx.intensity * 100).toInt()}%"
         ) { next ->
-            onUpdateClip(clip.id) { it.copy(vfxConfig = vfx.copy(intensity = next)) }
+            if (isPreviewMode) {
+                onUpdatePreviewDraft { it.copy(vfxConfig = vfx.copy(intensity = next)) }
+            } else {
+                onUpdateClip(activeVfxClip.id) { it.copy(vfxConfig = vfx.copy(intensity = next)) }
+            }
         }
         InspectorSlider(
             label = if (isBangla) "VFX গতি (Speed)" else "VFX Speed",
@@ -253,7 +274,81 @@ fun VfxStudioInspector(
             range = 0.3f..2.5f,
             valueText = "%.1fx".format(vfx.speed)
         ) { next ->
-            onUpdateClip(clip.id) { it.copy(vfxConfig = vfx.copy(speed = next)) }
+            if (isPreviewMode) {
+                onUpdatePreviewDraft { it.copy(vfxConfig = vfx.copy(speed = next)) }
+            } else {
+                onUpdateClip(activeVfxClip.id) { it.copy(vfxConfig = vfx.copy(speed = next)) }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PreviewDraftActionBanner(
+    title: String,
+    isBangla: Boolean,
+    onCommit: () -> Unit,
+    onDiscard: () -> Unit
+) {
+    Surface(
+        color = Color(0xFF102033),
+        shape = RoundedCornerShape(10.dp),
+        border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.65f)),
+        modifier = Modifier
+            .fillMaxWidth()
+            .testTag("preview_draft_action_banner")
+    ) {
+        Row(
+            modifier = Modifier.padding(horizontal = 10.dp, vertical = 7.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp)
+        ) {
+            Column(modifier = Modifier.weight(1f)) {
+                Text(
+                    text = if (isBangla) "প্রিভিউ মোড: $title" else "Previewing: $title",
+                    style = MaterialTheme.typography.labelSmall,
+                    color = CyanPlayhead,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+                Text(
+                    text = if (isBangla) "টাইমলাইনে এখনো যুক্ত হয়নি — পছন্দ হলে যোগ করুন" else "Not added to timeline yet",
+                    fontSize = 10.sp,
+                    color = TextSecondary,
+                    maxLines = 1,
+                    overflow = TextOverflow.Ellipsis
+                )
+            }
+            Surface(
+                onClick = onDiscard,
+                color = Color(0xFF2B131C),
+                shape = RoundedCornerShape(8.dp),
+                border = BorderStroke(1.dp, Color(0xFFFF4D6D).copy(alpha = 0.65f)),
+                modifier = Modifier.testTag("preview_draft_discard_btn")
+            ) {
+                Text(
+                    text = if (isBangla) "বাদ দিন" else "Discard",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.Bold,
+                    color = Color(0xFFFF6B86),
+                    modifier = Modifier.padding(horizontal = 9.dp, vertical = 5.dp)
+                )
+            }
+            Surface(
+                onClick = onCommit,
+                color = EmeraldAudio,
+                shape = RoundedCornerShape(8.dp),
+                modifier = Modifier.testTag("preview_draft_commit_btn")
+            ) {
+                Text(
+                    text = if (isBangla) "✓ যোগ করুন" else "✓ Add",
+                    fontSize = 10.sp,
+                    fontWeight = FontWeight.ExtraBold,
+                    color = StudioObsidian,
+                    modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp)
+                )
+            }
         }
     }
 }
@@ -261,15 +356,25 @@ fun VfxStudioInspector(
 @Composable
 fun OverlayProInspector(
     clip: TimelineClip?,
+    previewDraftClip: TimelineClip? = null,
     isBangla: Boolean,
     onAddChart: (Int) -> Unit,
     onAddInvestigativeTool: (InvestigativeToolType) -> Unit,
     onAddInvestigativeStyle: (InvestigativeDocStyle) -> Unit = {},
     onApplyInvestigativeStyle: (String, InvestigativeDocStyle) -> Unit = { _, _ -> },
+    onPreviewInvestigativeStyle: (InvestigativeDocStyle) -> Unit = onAddInvestigativeStyle,
+    onPreviewInvestigativeTool: (InvestigativeToolType) -> Unit = onAddInvestigativeTool,
+    onUpdatePreviewDraft: ((TimelineClip) -> TimelineClip) -> Unit = {},
+    onCommitPreviewDraft: () -> Unit = {},
+    onDiscardPreviewDraft: () -> Unit = {},
     onOpenChartStudio: () -> Unit,
     onOpenMapStudio: () -> Unit,
     onUpdateClip: (String, (TimelineClip) -> TimelineClip) -> Unit
 ) {
+    val activeDocClip = clip?.takeIf { it.investigativeConfig != null }
+        ?: previewDraftClip?.takeIf { it.investigativeConfig != null }
+    val isPreviewMode = clip?.investigativeConfig == null && previewDraftClip?.investigativeConfig != null
+
     var selectedCategory by remember { mutableStateOf(InvestigativeStyleCategory.ALL) }
     val filteredStyles = remember(selectedCategory) {
         if (selectedCategory == InvestigativeStyleCategory.ALL) {
@@ -327,6 +432,15 @@ fun OverlayProInspector(
         }
     }
 
+    if (isPreviewMode && activeDocClip != null) {
+        PreviewDraftActionBanner(
+            title = activeDocClip.title,
+            isBangla = isBangla,
+            onCommit = onCommitPreviewDraft,
+            onDiscard = onDiscardPreviewDraft
+        )
+    }
+
     // 28 Modern Broadcast Investigative Documentary Styles Gallery
     Surface(
         color = Color(0xFF0D1422),
@@ -353,7 +467,7 @@ fun OverlayProInspector(
                     border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.55f))
                 ) {
                     Text(
-                        text = if (isBangla) "+ চার্ট (০)" else "+ Chart",
+                        text = if (isBangla) "+ নতুন চার্ট" else "+ Chart",
                         fontSize = 10.sp,
                         color = CyanPlayhead,
                         fontWeight = FontWeight.Bold,
@@ -385,17 +499,17 @@ fun OverlayProInspector(
                 }
             }
 
-            // Visual Style Cards Row (28 Pro Styles)
+            // Visual Style Cards Row (28 Pro Styles — Live Preview before Adding!)
             LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 items(filteredStyles, key = { it.name }) { style ->
-                    val isSelected = clip?.investigativeConfig?.stylePreset == style
+                    val isSelected = activeDocClip?.investigativeConfig?.stylePreset == style
                     val accentColor = Color(style.defaultAccentHex)
                     Surface(
                         onClick = {
                             if (clip?.investigativeConfig != null) {
                                 onApplyInvestigativeStyle(clip.id, style)
                             } else {
-                                onAddInvestigativeStyle(style)
+                                onPreviewInvestigativeStyle(style)
                             }
                         },
                         color = if (isSelected) accentColor.copy(alpha = 0.18f) else StudioSurfaceElevated,
@@ -433,8 +547,10 @@ fun OverlayProInspector(
                                 Text(
                                     text = if (clip?.investigativeConfig != null) {
                                         if (isSelected) "✓" else if (isBangla) "বদলান" else "Apply"
+                                    } else if (isSelected) {
+                                        if (isBangla) "প্রিভিউ" else "Preview"
                                     } else {
-                                        "+ যোগ"
+                                        if (isBangla) "দেখুন" else "Try"
                                     },
                                     fontSize = 9.sp,
                                     fontWeight = FontWeight.Bold,
@@ -484,12 +600,12 @@ fun OverlayProInspector(
         }
     }
 
-    // Quick-add pills for base Investigative Documentary Tools
+    // Quick-switch / preview pills for base Investigative Documentary Tools (never duplicates clips on tap!)
     LazyRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
         items(InvestigativeToolType.entries.filter { it != InvestigativeToolType.NONE }, key = { it.name }) { tool ->
             FilterChip(
-                selected = clip?.investigativeConfig?.toolType == tool,
-                onClick = { onAddInvestigativeTool(tool) },
+                selected = activeDocClip?.investigativeConfig?.toolType == tool,
+                onClick = { onPreviewInvestigativeTool(tool) },
                 leadingIcon = { Icon(Icons.Default.Search, contentDescription = null, modifier = Modifier.size(14.dp)) },
                 label = { Text(if (isBangla) tool.labelBn else tool.labelEn, style = MaterialTheme.typography.labelSmall) },
                 colors = FilterChipDefaults.filterChipColors(
@@ -512,14 +628,20 @@ fun OverlayProInspector(
         )
     }
 
-    // Selected Clip Specific Editor: Investigative Doc Card
-    clip?.investigativeConfig?.let { doc ->
+    // Selected or Preview Clip Specific Editor: Investigative Doc Card
+    activeDocClip?.investigativeConfig?.let { doc ->
         InvestigativeConfigEditor(
-            clipId = clip.id,
+            clipId = activeDocClip.id,
             doc = doc,
             isBangla = isBangla,
             onOpenMapStudio = onOpenMapStudio,
-            onUpdateClip = onUpdateClip
+            onUpdateClip = { _, transform ->
+                if (isPreviewMode) {
+                    onUpdatePreviewDraft(transform)
+                } else {
+                    onUpdateClip(activeDocClip.id, transform)
+                }
+            }
         )
     }
 

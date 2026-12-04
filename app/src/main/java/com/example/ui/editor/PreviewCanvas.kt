@@ -149,11 +149,22 @@ fun PreviewCanvas(
     onDirectGesture: (clipId: String, dxNorm: Float, dyNorm: Float, scale: Float, rot: Float) -> Unit,
     modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
-    bypassAnimationPreview: Boolean = false
+    bypassAnimationPreview: Boolean = false,
+    previewDraftClip: TimelineClip? = null
 ) {
     val trackLayerMap = project.trackLayers.associateBy { it.trackType }
 
-    val activeAdjustment = project.clips
+    val activePreviewDraft = previewDraftClip?.let { draft ->
+        if (playheadMs in draft.startMs..draft.endMs) draft
+        else draft.copy(startMs = (playheadMs - 1_200L).coerceAtLeast(0L))
+    }
+    val effectiveClips = if (activePreviewDraft != null) {
+        project.clips + activePreviewDraft
+    } else {
+        project.clips
+    }
+
+    val activeAdjustment = effectiveClips
         .filter {
             it.trackType == TrackType.ADJUSTMENT &&
                 !it.isHidden &&
@@ -161,16 +172,17 @@ fun PreviewCanvas(
                 playheadMs in it.startMs..it.endMs
         }
         .fold(LumetriColorGrade()) { acc, c -> ColorGradingEngine.mergeAdjustmentGrades(acc, c.colorGrade) }
-    val hasAdjustment = project.clips.any {
+    val hasAdjustment = effectiveClips.any {
         it.trackType == TrackType.ADJUSTMENT &&
             !it.isHidden &&
             (trackLayerMap[it.trackType]?.isVisible != false) &&
             playheadMs in it.startMs..it.endMs
     }
 
-    val visualClips = project.clips
+    val visualClips = effectiveClips
         .filter { clip ->
-            val layerVisible = trackLayerMap[clip.trackType]?.isVisible != false
+            val isDraft = clip.id == previewDraftClip?.id
+            val layerVisible = isDraft || (trackLayerMap[clip.trackType]?.isVisible != false)
             val videoToggleOk = clip.trackType != TrackType.VIDEO || project.videoTrackPreviewOn
             val isRenderableTrack = clip.trackType == TrackType.VIDEO ||
                 clip.trackType == TrackType.GRAPHICS ||
@@ -182,6 +194,7 @@ fun PreviewCanvas(
         .sortedWith(
             compareByDescending<TimelineClip> { trackLayerMap[it.trackType]?.order ?: it.trackType.defaultOrder }
                 .thenByDescending { it.laneIndex }
+                .thenBy { if (it.id == previewDraftClip?.id) 1 else 0 }
         )
 
     // Multi-octave organic handheld Camera Shake VFX calculation
@@ -331,8 +344,9 @@ fun PreviewCanvas(
                                 }
                             } else Modifier
                         )
-                        .pointerInput(clip.id, canvasWidthPx, canvasHeightPx, project.editModeOn) {
+                        .pointerInput(clip.id, canvasWidthPx, canvasHeightPx, project.editModeOn, previewDraftClip?.id) {
                             detectTransformGestures { _, pan, zoom, rotation ->
+                                if (clip.id == previewDraftClip?.id) return@detectTransformGestures
                                 onSelectClip(clip.id)
                                 if (project.editModeOn) {
                                     onDirectGesture(
@@ -345,8 +359,12 @@ fun PreviewCanvas(
                                 }
                             }
                         }
-                        .pointerInput(clip.id) {
-                            detectTapGestures { onSelectClip(clip.id) }
+                        .pointerInput(clip.id, previewDraftClip?.id) {
+                            detectTapGestures {
+                                if (clip.id != previewDraftClip?.id) {
+                                    onSelectClip(clip.id)
+                                }
+                            }
                         },
                     contentAlignment = Alignment.Center
                 ) {
@@ -638,6 +656,25 @@ fun PreviewCanvas(
                             Text("লকড", style = MaterialTheme.typography.labelSmall, color = AmberDocumentary)
                         }
                     }
+                }
+            }
+
+            if (previewDraftClip != null) {
+                Surface(
+                    color = Color(0xD90A1424),
+                    shape = RoundedCornerShape(8.dp),
+                    border = androidx.compose.foundation.BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.85f)),
+                    modifier = Modifier
+                        .align(Alignment.TopEnd)
+                        .padding(12.dp)
+                ) {
+                    Text(
+                        text = "প্রিভিউ · সেভ হয়নি",
+                        style = MaterialTheme.typography.labelSmall,
+                        color = CyanPlayhead,
+                        fontWeight = FontWeight.Bold,
+                        modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp)
+                    )
                 }
             }
         }

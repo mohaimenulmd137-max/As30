@@ -320,6 +320,7 @@ private fun ProGridTile(
 fun ExpandableInspectorSheet(
     section: ProToolSection,
     selectedClip: TimelineClip?,
+    previewDraftClip: TimelineClip? = null,
     allClips: List<TimelineClip> = emptyList(),
     playheadMs: Long,
     isBangla: Boolean,
@@ -331,12 +332,18 @@ fun ExpandableInspectorSheet(
     onAddKeyframe: (String) -> Unit,
     onSeek: (Long) -> Unit,
     onAddVfxClip: (VfxEffectType) -> Unit,
+    onPreviewVfxEffect: (VfxEffectType) -> Unit = onAddVfxClip,
     onApplyTransitionToAll: (TransitionType, Long, TransitionType, Long) -> Unit = { _, _, _, _ -> },
     onSwitchSection: (ProToolSection) -> Unit = {},
     onAddChart: (Int) -> Unit,
     onAddInvestigativeTool: (InvestigativeToolType) -> Unit,
     onAddInvestigativeStyle: (InvestigativeDocStyle) -> Unit = {},
     onApplyInvestigativeStyle: (String, InvestigativeDocStyle) -> Unit = { _, _ -> },
+    onPreviewInvestigativeStyle: (InvestigativeDocStyle) -> Unit = onAddInvestigativeStyle,
+    onPreviewInvestigativeTool: (InvestigativeToolType) -> Unit = onAddInvestigativeTool,
+    onUpdatePreviewDraft: ((TimelineClip) -> TimelineClip) -> Unit = {},
+    onCommitPreviewDraft: () -> Unit = {},
+    onDiscardPreviewDraft: () -> Unit = {},
     onOpenChartStudio: () -> Unit = {},
     onOpenMapStudio: () -> Unit = {},
     onPickAudioFile: () -> Unit,
@@ -539,8 +546,13 @@ fun ExpandableInspectorSheet(
                     } else {
                         VfxStudioInspector(
                             clip = selectedClip,
+                            previewDraftClip = previewDraftClip,
                             isBangla = isBangla,
                             onAddVfxClip = onAddVfxClip,
+                            onPreviewVfxEffect = onPreviewVfxEffect,
+                            onUpdatePreviewDraft = onUpdatePreviewDraft,
+                            onCommitPreviewDraft = onCommitPreviewDraft,
+                            onDiscardPreviewDraft = onDiscardPreviewDraft,
                             onUpdateClip = onUpdateClip
                         )
                     }
@@ -549,11 +561,17 @@ fun ExpandableInspectorSheet(
                 ProToolSection.OVERLAY_PRO -> {
                     OverlayProInspector(
                         clip = selectedClip,
+                        previewDraftClip = previewDraftClip,
                         isBangla = isBangla,
                         onAddChart = onAddChart,
                         onAddInvestigativeTool = onAddInvestigativeTool,
                         onAddInvestigativeStyle = onAddInvestigativeStyle,
                         onApplyInvestigativeStyle = onApplyInvestigativeStyle,
+                        onPreviewInvestigativeStyle = onPreviewInvestigativeStyle,
+                        onPreviewInvestigativeTool = onPreviewInvestigativeTool,
+                        onUpdatePreviewDraft = onUpdatePreviewDraft,
+                        onCommitPreviewDraft = onCommitPreviewDraft,
+                        onDiscardPreviewDraft = onDiscardPreviewDraft,
                         onOpenChartStudio = onOpenChartStudio,
                         onOpenMapStudio = onOpenMapStudio,
                         onUpdateClip = onUpdateClip

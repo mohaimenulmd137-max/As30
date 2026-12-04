@@ -94,6 +94,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private val _selectedClipId = MutableStateFlow<String?>(null)
     val selectedClipId: StateFlow<String?> = _selectedClipId.asStateFlow()
 
+    private val _previewDraftClip = MutableStateFlow<TimelineClip?>(null)
+    val previewDraftClip: StateFlow<TimelineClip?> = _previewDraftClip.asStateFlow()
+
     private val _playheadMs = MutableStateFlow(0L)
     val playheadMs: StateFlow<Long> = _playheadMs.asStateFlow()
 
@@ -247,6 +250,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     fun selectClip(clipId: String?) {
+        if (clipId != null && clipId != _selectedClipId.value) {
+            _previewDraftClip.value = null
+        }
         _selectedClipId.value = clipId
     }
 
@@ -742,16 +748,52 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val startAt = _playheadMs.value
         val dur = 5_000L
         val lane = findFreeLaneIndex(proj.clips, TrackType.VFX, startAt, startAt + dur)
-        val clip = TimelineClip(
-            trackType = TrackType.VFX,
-            laneIndex = lane,
-            title = effectType.labelBn,
-            startMs = startAt,
-            durationMs = dur,
-            vfxConfig = VfxConfig(effectType = effectType, intensity = 0.72f, speed = 1f)
-        )
+        val clip = buildVfxClip(effectType = effectType, startMs = startAt, laneIndex = lane)
         commitProject(proj.copy(clips = proj.clips + clip))
         _selectedClipId.value = clip.id
+        _previewDraftClip.value = null
+    }
+
+    fun previewVfxEffect(effectType: VfxEffectType) {
+        val proj = _project.value ?: return
+        val selected = proj.clips.firstOrNull { it.id == _selectedClipId.value }
+        if (selected?.vfxConfig != null) {
+            updateClip(selected.id) {
+                it.copy(
+                    title = effectType.labelBn,
+                    vfxConfig = (it.vfxConfig ?: VfxConfig()).copy(effectType = effectType)
+                )
+            }
+            _previewDraftClip.value = null
+            return
+        }
+        val existingDraftVfx = _previewDraftClip.value?.vfxConfig
+        val nextConfig = (existingDraftVfx ?: VfxConfig(intensity = 0.72f, speed = 1f)).copy(effectType = effectType)
+        _previewDraftClip.value = buildVfxClip(
+            effectType = effectType,
+            startMs = _playheadMs.value,
+            laneIndex = 0,
+            overrideId = PREVIEW_DRAFT_CLIP_ID,
+            vfxConfigOverride = nextConfig
+        )
+    }
+
+    private fun buildVfxClip(
+        effectType: VfxEffectType,
+        startMs: Long,
+        laneIndex: Int,
+        overrideId: String? = null,
+        vfxConfigOverride: VfxConfig? = null
+    ): TimelineClip {
+        val base = TimelineClip(
+            trackType = TrackType.VFX,
+            laneIndex = laneIndex,
+            title = effectType.labelBn,
+            startMs = startMs,
+            durationMs = 5_000L,
+            vfxConfig = vfxConfigOverride ?: VfxConfig(effectType = effectType, intensity = 0.72f, speed = 1f)
+        )
+        return if (overrideId != null) base.copy(id = overrideId) else base
     }
 
     fun addComparisonChartClip(barCount: Int = 0) {
@@ -794,6 +836,91 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         overrideToolType: InvestigativeToolType? = null
     ) {
         val proj = _project.value ?: return
+        val startAt = _playheadMs.value
+        val dur = 5_500L
+        val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
+        val clip = buildInvestigativeClip(
+            style = style,
+            overrideToolType = overrideToolType,
+            startMs = startAt,
+            laneIndex = lane
+        )
+        commitProject(proj.copy(clips = proj.clips + clip))
+        _selectedClipId.value = clip.id
+        _previewDraftClip.value = null
+    }
+
+    fun previewInvestigativeStyle(
+        style: InvestigativeDocStyle,
+        overrideToolType: InvestigativeToolType? = null
+    ) {
+        val proj = _project.value ?: return
+        val selected = proj.clips.firstOrNull { it.id == _selectedClipId.value }
+        if (selected?.investigativeConfig != null) {
+            if (overrideToolType != null) {
+                applyInvestigativeToolToClip(selected.id, overrideToolType)
+            } else {
+                applyInvestigativeStyleToClip(selected.id, style)
+            }
+            _previewDraftClip.value = null
+            return
+        }
+        val existingDraft = _previewDraftClip.value?.investigativeConfig
+        val freshClip = buildInvestigativeClip(
+            style = style,
+            overrideToolType = overrideToolType,
+            startMs = _playheadMs.value,
+            laneIndex = 0,
+            overrideId = PREVIEW_DRAFT_CLIP_ID
+        )
+        // Preserve user's custom edited headline/body if they edited it in preview while browsing styles
+        val prevPreset = existingDraft?.stylePreset
+        val updatedDraft = if (existingDraft != null && prevPreset != null && freshClip.investigativeConfig != null) {
+            val userCustomizedHeadline = existingDraft.headline != prevPreset.defaultHeadlineBn && existingDraft.headline.isNotBlank()
+            val userCustomizedBody = existingDraft.bodyText != prevPreset.defaultBodyBn && existingDraft.bodyText.isNotBlank()
+            freshClip.copy(
+                investigativeConfig = freshClip.investigativeConfig.copy(
+                    headline = if (userCustomizedHeadline) existingDraft.headline else freshClip.investigativeConfig.headline,
+                    bodyText = if (userCustomizedBody) existingDraft.bodyText else freshClip.investigativeConfig.bodyText
+                )
+            )
+        } else {
+            freshClip
+        }
+        _previewDraftClip.value = updatedDraft
+    }
+
+    fun updatePreviewDraftClip(transform: (TimelineClip) -> TimelineClip) {
+        val current = _previewDraftClip.value ?: return
+        _previewDraftClip.value = transform(current)
+    }
+
+    fun commitPreviewDraftToTimeline() {
+        val proj = _project.value ?: return
+        val draft = _previewDraftClip.value ?: return
+        val startAt = _playheadMs.value
+        val lane = findFreeLaneIndex(proj.clips, draft.trackType, startAt, startAt + draft.durationMs)
+        val committed = draft.copy(
+            id = UUID.randomUUID().toString(),
+            startMs = startAt,
+            laneIndex = lane
+        )
+        commitProject(proj.copy(clips = proj.clips + committed))
+        _selectedClipId.value = committed.id
+        _previewDraftClip.value = null
+    }
+
+    fun discardPreviewDraft() {
+        _previewDraftClip.value = null
+    }
+
+    private fun buildInvestigativeClip(
+        style: InvestigativeDocStyle,
+        overrideToolType: InvestigativeToolType? = null,
+        startMs: Long,
+        laneIndex: Int,
+        overrideId: String? = null
+    ): TimelineClip {
         val effectiveTool = overrideToolType ?: style.mappedToolType
         val isCounter = style.supportsCounter || effectiveTool == InvestigativeToolType.STAT_YEAR_COUNTER
         val defaultConfig = InvestigativeDocConfig(
@@ -827,22 +954,18 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             },
             accentHex = style.defaultAccentHex
         )
-        val startAt = _playheadMs.value
-        val dur = 5_500L
-        val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
-        val clip = TimelineClip(
+        val base = TimelineClip(
             trackType = TrackType.GRAPHICS,
-            laneIndex = lane,
+            laneIndex = laneIndex,
             title = style.labelBn.take(20),
-            startMs = startAt,
-            durationMs = dur,
+            startMs = startMs,
+            durationMs = 5_500L,
             inAnimationId = "in_cinema_reveal",
             outAnimationId = "out_fade",
             lockedSfxId = "sfx_type_1",
             investigativeConfig = defaultConfig
         )
-        commitProject(proj.copy(clips = proj.clips + clip))
-        _selectedClipId.value = clip.id
+        return if (overrideId != null) base.copy(id = overrideId) else base
     }
 
     fun applyInvestigativeStyleToClip(clipId: String, style: InvestigativeDocStyle) {
@@ -855,6 +978,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                     stylePreset = style,
                     badgeTag = style.defaultBadge,
                     accentHex = style.defaultAccentHex
+                )
+            )
+        }
+    }
+
+    fun applyInvestigativeToolToClip(clipId: String, toolType: InvestigativeToolType) {
+        val defaultStyle = InvestigativeDocStyle.defaultForTool(toolType)
+        updateClip(clipId) { clip ->
+            val current = clip.investigativeConfig ?: return@updateClip clip
+            clip.copy(
+                title = toolType.labelBn.take(20),
+                investigativeConfig = current.copy(
+                    toolType = toolType,
+                    stylePreset = defaultStyle,
+                    badgeTag = defaultStyle.defaultBadge,
+                    accentHex = defaultStyle.defaultAccentHex
                 )
             )
         }
@@ -1169,6 +1308,8 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     }
 
     companion object {
+        const val PREVIEW_DRAFT_CLIP_ID = "preview_draft_clip"
+
         fun computeTotalDurationMs(clips: List<TimelineClip>): Long {
             val maxEnd = clips.maxOfOrNull { it.endMs } ?: return 8_000L
             return maxEnd.coerceIn(1_500L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
