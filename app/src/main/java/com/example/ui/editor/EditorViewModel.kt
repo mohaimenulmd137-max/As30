@@ -62,6 +62,8 @@ import kotlinx.coroutines.flow.map
 import kotlinx.coroutines.flow.stateIn
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
+import kotlinx.coroutines.sync.Mutex
+import kotlinx.coroutines.sync.withLock
 import kotlinx.coroutines.withContext
 import java.util.UUID
 import kotlin.math.abs
@@ -144,6 +146,7 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     private var replayStopJob: Job? = null
     private var saveJob: Job? = null
     private var lastTriggeredSfxClipId: String? = null
+    private val mediaInsertMutex = Mutex()
 
     init {
         ExportCoordinator.refreshRecoveryState(application)
@@ -435,7 +438,15 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val proj = _project.value ?: return
         val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
         if (isClipLocked(proj, clip)) return
-        val clampedStart = newStartMs.coerceAtLeast(0L)
+        val siblings = proj.clips.filter {
+            it.id != clipId && it.trackType == clip.trackType && it.laneIndex == clip.laneIndex
+        }
+        val clampedStart = resolveNonOverlappingStartMs(
+            desiredStartMs = newStartMs.coerceAtLeast(0L),
+            currentStartMs = clip.startMs,
+            durationMs = clip.durationMs,
+            siblings = siblings
+        )
         val newClips = proj.clips.map { if (it.id == clipId) it.copy(startMs = clampedStart) else it }
         commitProject(proj.copy(clips = newClips), pushUndo = pushUndo)
     }
@@ -444,7 +455,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val proj = _project.value ?: return
         val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
         if (isClipLocked(proj, clip)) return
-        val updatedClip = applyTrimToClip(clip, newStartMs, newDurationMs)
+        val siblings = proj.clips.filter {
+            it.id != clipId && it.trackType == clip.trackType && it.laneIndex == clip.laneIndex
+        }
+        val updatedClip = applyTrimClampedToSiblings(clip, newStartMs, newDurationMs, siblings)
         val newClips = proj.clips.map { if (it.id == clipId) updatedClip else it }
         commitProject(proj.copy(clips = newClips), pushUndo = pushUndo)
     }
@@ -488,8 +502,17 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         if (isClipLocked(proj, clip)) return
         val nextLane = (clip.laneIndex + delta).coerceIn(0, 8)
         if (nextLane == clip.laneIndex) return
+        val targetSiblings = proj.clips.filter {
+            it.id != clipId && it.trackType == clip.trackType && it.laneIndex == nextLane
+        }
+        val resolvedStart = resolveNonOverlappingStartMs(
+            desiredStartMs = clip.startMs,
+            currentStartMs = clip.startMs,
+            durationMs = clip.durationMs,
+            siblings = targetSiblings
+        )
         val newClips = proj.clips.map {
-            if (it.id == clipId) it.copy(laneIndex = nextLane) else it
+            if (it.id == clipId) it.copy(laneIndex = nextLane, startMs = resolvedStart) else it
         }
         commitProject(proj.copy(clips = newClips))
     }
@@ -620,47 +643,76 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addMediaClip(uri: Uri, isVideoHint: Boolean? = null, label: String? = null) {
         viewModelScope.launch {
-            val probed = withContext(Dispatchers.IO) {
-                MediaProbeHelper.probeMedia(getApplication(), uri, hintIsVideo = isVideoHint, fallbackDurationMs = 5_000L)
+            mediaInsertMutex.withLock {
+                val added = insertMediaClipLocked(uri, isVideoHint, label) ?: return@withLock
+                _selectedClipId.value = added.id
+                seekTo(added.startMs)
             }
-            val isVideo = probed.isVideo
-            val realDuration = if (isVideo) probed.durationMs else 5_000L
-            val sourceDur = if (isVideo) realDuration else 0L
-            val resolvedLabel = label ?: if (isVideo) "ভিডিও ক্লিপ" else "ছবি ক্লিপ"
-            val proj = _project.value ?: return@launch
-            val videoClips = proj.clips.filter { it.trackType == TrackType.VIDEO && it.laneIndex == 0 }
-            val startAt = videoClips.maxOfOrNull { it.endMs } ?: 0L
-            val lane = findFreeLaneIndex(proj.clips, TrackType.VIDEO, startAt, startAt + realDuration)
-            val clip = TimelineClip(
-                trackType = TrackType.VIDEO,
-                laneIndex = lane,
-                title = resolvedLabel.take(24),
-                startMs = startAt,
-                durationMs = realDuration,
-                sourceDurationMs = sourceDur,
-                trimStartMs = 0L,
-                playbackSpeed = 1.0f,
-                audioConfig = AudioConfig(
-                    volume = if (isVideo && probed.hasAudio) 1.0f else if (isVideo) 1.0f else 0f,
-                    fadeInMs = 50L,
-                    fadeOutMs = 120L
-                ),
-                mediaSource = MediaSource(uriString = uri.toString(), isVideo = isVideo, label = resolvedLabel)
-            )
-            commitProject(proj.copy(clips = proj.clips + clip))
-            _selectedClipId.value = clip.id
-            seekTo(clip.startMs)
         }
+    }
+
+    fun addMediaClips(items: List<Pair<Uri, Boolean?>>) {
+        if (items.isEmpty()) return
+        viewModelScope.launch {
+            mediaInsertMutex.withLock {
+                var firstAdded: TimelineClip? = null
+                var lastAdded: TimelineClip? = null
+                items.forEach { (uri, hint) ->
+                    val added = insertMediaClipLocked(uri, hint, label = null)
+                    if (added != null) {
+                        if (firstAdded == null) firstAdded = added
+                        lastAdded = added
+                    }
+                }
+                val focus = firstAdded ?: lastAdded ?: return@withLock
+                _selectedClipId.value = (lastAdded ?: focus).id
+                seekTo(focus.startMs)
+            }
+        }
+    }
+
+    private suspend fun insertMediaClipLocked(
+        uri: Uri,
+        isVideoHint: Boolean? = null,
+        label: String? = null
+    ): TimelineClip? {
+        val probed = withContext(Dispatchers.IO) {
+            MediaProbeHelper.probeMedia(getApplication(), uri, hintIsVideo = isVideoHint, fallbackDurationMs = 5_000L)
+        }
+        val isVideo = probed.isVideo
+        val realDuration = if (isVideo) probed.durationMs else 5_000L
+        val sourceDur = if (isVideo) realDuration else 0L
+        val resolvedLabel = label ?: if (isVideo) "ভিডিও ক্লিপ" else "ছবি ক্লিপ"
+        val proj = _project.value ?: return null
+        val lane0Clips = proj.clips.filter { it.trackType == TrackType.VIDEO && it.laneIndex == 0 }
+        val startAt = lane0Clips.maxOfOrNull { it.endMs } ?: 0L
+        val clip = TimelineClip(
+            trackType = TrackType.VIDEO,
+            laneIndex = 0,
+            title = resolvedLabel.take(24),
+            startMs = startAt,
+            durationMs = realDuration,
+            sourceDurationMs = sourceDur,
+            trimStartMs = 0L,
+            playbackSpeed = 1.0f,
+            audioConfig = AudioConfig(
+                volume = if (isVideo && probed.hasAudio) 1.0f else if (isVideo) 1.0f else 0f,
+                fadeInMs = 50L,
+                fadeOutMs = 120L
+            ),
+            mediaSource = MediaSource(uriString = uri.toString(), isVideo = isVideo, label = resolvedLabel)
+        )
+        commitProject(proj.copy(clips = proj.clips + clip))
+        return clip
     }
 
     fun addGraphicOverlayUri(uri: Uri, label: String) {
         val proj = _project.value ?: return
-        val startAt = _playheadMs.value
         val dur = 4_500L
-        val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
+        val startAt = resolveSequentialStartAt(proj.clips, TrackType.GRAPHICS, _playheadMs.value, dur, laneIndex = 0)
         val clip = TimelineClip(
             trackType = TrackType.GRAPHICS,
-            laneIndex = lane,
+            laneIndex = 0,
             title = label.take(22),
             startMs = startAt,
             durationMs = dur,
@@ -677,12 +729,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val proj = _project.value ?: return
         val isDoc = template != LowerThirdTemplate.NONE
         val track = if (isDoc) TrackType.GRAPHICS else TrackType.TEXT
-        val startAt = _playheadMs.value
         val dur = 4_500L
-        val lane = findFreeLaneIndex(proj.clips, track, startAt, startAt + dur)
+        val startAt = resolveSequentialStartAt(proj.clips, track, _playheadMs.value, dur, laneIndex = 0)
         val clip = TimelineClip(
             trackType = track,
-            laneIndex = lane,
+            laneIndex = 0,
             title = if (isDoc) template.labelBn else "বাংলা টেক্সট",
             startMs = startAt,
             durationMs = dur,
@@ -728,12 +779,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addAdjustmentLayer() {
         val proj = _project.value ?: return
-        val startAt = _playheadMs.value
         val dur = 5_000L
-        val lane = findFreeLaneIndex(proj.clips, TrackType.ADJUSTMENT, startAt, startAt + dur)
+        val startAt = resolveSequentialStartAt(proj.clips, TrackType.ADJUSTMENT, _playheadMs.value, dur, laneIndex = 0)
         val clip = TimelineClip(
             trackType = TrackType.ADJUSTMENT,
-            laneIndex = lane,
+            laneIndex = 0,
             title = "Lumetri Adjustment",
             startMs = startAt,
             durationMs = dur,
@@ -745,10 +795,9 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     fun addVfxClip(effectType: VfxEffectType = VfxEffectType.ANAMORPHIC_FLARE) {
         val proj = _project.value ?: return
-        val startAt = _playheadMs.value
         val dur = 5_000L
-        val lane = findFreeLaneIndex(proj.clips, TrackType.VFX, startAt, startAt + dur)
-        val clip = buildVfxClip(effectType = effectType, startMs = startAt, laneIndex = lane)
+        val startAt = resolveSequentialStartAt(proj.clips, TrackType.VFX, _playheadMs.value, dur, laneIndex = 0)
+        val clip = buildVfxClip(effectType = effectType, startMs = startAt, laneIndex = 0)
         commitProject(proj.copy(clips = proj.clips + clip))
         _selectedClipId.value = clip.id
         _previewDraftClip.value = null
@@ -800,12 +849,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val proj = _project.value ?: return
         val safeCount = barCount.coerceIn(0, 100)
         val bars = if (safeCount == 0) emptyList() else PresetCatalog.generateDefaultBars(safeCount.coerceAtMost(60))
-        val startAt = _playheadMs.value
         val dur = 6_000L
-        val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
+        val startAt = resolveSequentialStartAt(proj.clips, TrackType.GRAPHICS, _playheadMs.value, dur, laneIndex = 0)
         val clip = TimelineClip(
             trackType = TrackType.GRAPHICS,
-            laneIndex = lane,
+            laneIndex = 0,
             title = if (safeCount == 0) "কাস্টম চার্ট (০)" else "তুলনামূলক চার্ট ($safeCount)",
             startMs = startAt,
             durationMs = dur,
@@ -836,14 +884,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         overrideToolType: InvestigativeToolType? = null
     ) {
         val proj = _project.value ?: return
-        val startAt = _playheadMs.value
         val dur = 5_500L
-        val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + dur)
+        val startAt = resolveSequentialStartAt(proj.clips, TrackType.GRAPHICS, _playheadMs.value, dur, laneIndex = 0)
         val clip = buildInvestigativeClip(
             style = style,
             overrideToolType = overrideToolType,
             startMs = startAt,
-            laneIndex = lane
+            laneIndex = 0
         )
         commitProject(proj.copy(clips = proj.clips + clip))
         _selectedClipId.value = clip.id
@@ -898,12 +945,11 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun commitPreviewDraftToTimeline() {
         val proj = _project.value ?: return
         val draft = _previewDraftClip.value ?: return
-        val startAt = _playheadMs.value
-        val lane = findFreeLaneIndex(proj.clips, draft.trackType, startAt, startAt + draft.durationMs)
+        val startAt = resolveSequentialStartAt(proj.clips, draft.trackType, _playheadMs.value, draft.durationMs, laneIndex = 0)
         val committed = draft.copy(
             id = UUID.randomUUID().toString(),
             startMs = startAt,
-            laneIndex = lane
+            laneIndex = 0
         )
         commitProject(proj.copy(clips = proj.clips + committed))
         _selectedClipId.value = committed.id
@@ -1069,11 +1115,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 seekTo(existing.startMs + minOf(resolvedDur / 4L, 800L))
             }
         } else {
-            val startAt = _playheadMs.value
-            val lane = findFreeLaneIndex(proj.clips, TrackType.GRAPHICS, startAt, startAt + resolvedDur)
+            val startAt = resolveSequentialStartAt(proj.clips, TrackType.GRAPHICS, _playheadMs.value, resolvedDur, laneIndex = 0)
             val clip = TimelineClip(
                 trackType = TrackType.GRAPHICS,
-                laneIndex = lane,
+                laneIndex = 0,
                 title = cleanMapConfig.title.take(22).ifBlank { "ম্যাপ অ্যানিমেশন" },
                 startMs = startAt,
                 durationMs = resolvedDur,
@@ -1114,11 +1159,10 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
             val proj = _project.value ?: return@launch
             val safeDur = resolvedDuration.coerceIn(500L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
             val track = if (isVoiceover) TrackType.VOICEOVER else TrackType.MUSIC
-            val startAt = _playheadMs.value
-            val lane = findFreeLaneIndex(proj.clips, track, startAt, startAt + safeDur)
+            val startAt = resolveSequentialStartAt(proj.clips, track, _playheadMs.value, safeDur, laneIndex = 0)
             val clip = TimelineClip(
                 trackType = track,
-                laneIndex = lane,
+                laneIndex = 0,
                 title = label,
                 startMs = startAt,
                 durationMs = safeDur,
@@ -1205,16 +1249,22 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
     fun duplicateClipSequentially(clipId: String) {
         val proj = _project.value ?: return
         val clip = proj.clips.firstOrNull { it.id == clipId } ?: return
-        val startAt = clip.endMs + 100L
-        val lane = findFreeLaneIndex(proj.clips, clip.trackType, startAt, startAt + clip.durationMs, preferredLane = clip.laneIndex)
+        val startAt = clip.endMs
+        val shifted = proj.clips.map { other ->
+            if (other.trackType == clip.trackType && other.laneIndex == clip.laneIndex && other.startMs >= startAt) {
+                other.copy(startMs = (other.startMs + clip.durationMs).coerceAtMost(MediaProbeHelper.MAX_TIMELINE_DURATION_MS))
+            } else {
+                other
+            }
+        }
         val clone = clip.copy(
             id = UUID.randomUUID().toString(),
-            laneIndex = lane,
+            laneIndex = clip.laneIndex,
             startMs = startAt,
             title = "${clip.title} *",
             isLocked = false
         )
-        commitProject(proj.copy(clips = proj.clips + clone))
+        commitProject(proj.copy(clips = shifted + clone))
         _selectedClipId.value = clone.id
     }
 
@@ -1249,9 +1299,29 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
         val id = _selectedClipId.value ?: return
         val clip = proj.clips.firstOrNull { it.id == id } ?: return
         if (isClipLocked(proj, clip)) return
-        val remaining = proj.clips.filterNot { it.id == id }
+        val remaining = proj.clips
+            .filterNot { it.id == id }
+            .let { list ->
+                if (clip.trackType == TrackType.VIDEO && clip.laneIndex == 0) {
+                    list.map { c ->
+                        if (c.trackType == TrackType.VIDEO && c.laneIndex == 0 && c.startMs >= clip.endMs) {
+                            c.copy(startMs = (c.startMs - clip.durationMs).coerceAtLeast(0L))
+                        } else {
+                            c
+                        }
+                    }
+                } else {
+                    list
+                }
+            }
         commitProject(proj.copy(clips = remaining))
         _selectedClipId.value = remaining.firstOrNull()?.id
+    }
+
+    fun packTrackSequentially(trackType: TrackType = TrackType.VIDEO) {
+        val proj = _project.value ?: return
+        val packed = packTrackClipsSequentially(proj.clips, trackType)
+        commitProject(proj.copy(clips = packed), pushUndo = true)
     }
 
     fun startExport(resolution: PreviewResolution, fps: ExportFps, fastMode: Boolean = true) {
@@ -1392,6 +1462,99 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 ?: (clip.sourceDurationMs - clip.trimStartMs).coerceAtLeast(200L)
             val newDur = (currentSpan / safeSpeed).toLong().coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
             return clip.copy(playbackSpeed = safeSpeed, durationMs = newDur)
+        }
+
+        fun resolveSequentialStartAt(
+            clips: List<TimelineClip>,
+            trackType: TrackType,
+            desiredStartMs: Long,
+            durationMs: Long,
+            laneIndex: Int = 0
+        ): Long {
+            var candidate = desiredStartMs.coerceAtLeast(0L)
+            val laneClips = clips
+                .filter { it.trackType == trackType && it.laneIndex == laneIndex }
+                .sortedBy { it.startMs }
+            for (c in laneClips) {
+                if (candidate < c.endMs && candidate + durationMs > c.startMs) {
+                    candidate = c.endMs
+                }
+            }
+            return candidate
+        }
+
+        fun resolveNonOverlappingStartMs(
+            desiredStartMs: Long,
+            currentStartMs: Long,
+            durationMs: Long,
+            siblings: List<TimelineClip>
+        ): Long {
+            val safeDesired = desiredStartMs.coerceAtLeast(0L)
+            if (siblings.isEmpty()) return safeDesired
+            val sorted = siblings.sortedBy { it.startMs }
+            val desiredEnd = safeDesired + durationMs
+            val overlapsAny = sorted.any { safeDesired < it.endMs && desiredEnd > it.startMs }
+            if (!overlapsAny) return safeDesired
+
+            val maxLimit = MediaProbeHelper.MAX_TIMELINE_DURATION_MS
+            val candidates = mutableListOf<Long>()
+            var cursor = 0L
+            for (s in sorted) {
+                if (s.startMs - cursor >= durationMs) {
+                    candidates += safeDesired.coerceIn(cursor, s.startMs - durationMs)
+                }
+                if (s.endMs > cursor) cursor = s.endMs
+            }
+            if (maxLimit - cursor >= durationMs) {
+                candidates += safeDesired.coerceIn(cursor, maxLimit - durationMs)
+            }
+            if (candidates.isEmpty()) return currentStartMs.coerceAtLeast(0L)
+            return candidates.minWith(
+                compareBy<Long> { abs(it - safeDesired) }
+                    .thenBy { abs(it - currentStartMs) }
+            )
+        }
+
+        fun applyTrimClampedToSiblings(
+            clip: TimelineClip,
+            newStartMs: Long,
+            newDurationMs: Long,
+            siblings: List<TimelineClip>
+        ): TimelineClip {
+            val oldEndMs = clip.endMs
+            val isLeftTrim = (newStartMs != clip.startMs) && (abs((newStartMs + newDurationMs) - oldEndMs) <= 4L)
+            return if (isLeftTrim) {
+                val minFreeStart = siblings
+                    .filter { it.endMs <= clip.startMs + 20L }
+                    .maxOfOrNull { it.endMs } ?: 0L
+                val safeStart = newStartMs.coerceIn(minFreeStart, (oldEndMs - 200L).coerceAtLeast(minFreeStart))
+                val safeDur = (oldEndMs - safeStart).coerceAtLeast(200L)
+                applyTrimToClip(clip, safeStart, safeDur)
+            } else {
+                val maxFreeEnd = siblings
+                    .filter { it.startMs >= oldEndMs - 20L }
+                    .minOfOrNull { it.startMs } ?: MediaProbeHelper.MAX_TIMELINE_DURATION_MS
+                val maxAllowedDur = (maxFreeEnd - clip.startMs).coerceAtLeast(200L)
+                val safeDur = newDurationMs.coerceIn(200L, maxAllowedDur)
+                applyTrimToClip(clip, clip.startMs, safeDur)
+            }
+        }
+
+        fun packTrackClipsSequentially(
+            clips: List<TimelineClip>,
+            trackType: TrackType
+        ): List<TimelineClip> {
+            val targetIds = clips.filter { it.trackType == trackType }
+            if (targetIds.isEmpty()) return clips
+            val packedById = mutableMapOf<String, TimelineClip>()
+            targetIds.groupBy { it.laneIndex }.forEach { (_, laneList) ->
+                var cursor = 0L
+                laneList.sortedBy { it.startMs }.forEach { c ->
+                    packedById[c.id] = c.copy(startMs = cursor)
+                    cursor += c.durationMs
+                }
+            }
+            return clips.map { packedById[it.id] ?: it }
         }
     }
 }

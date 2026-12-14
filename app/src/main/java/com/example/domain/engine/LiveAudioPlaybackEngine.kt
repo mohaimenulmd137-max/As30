@@ -17,10 +17,7 @@ import kotlinx.coroutines.Job
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.isActive
 import kotlinx.coroutines.launch
-import kotlin.math.PI
 import kotlin.math.abs
-import kotlin.math.sin
-import kotlin.math.tanh
 
 /**
  * Real-time synchronized audio engine for timeline preview playback.
@@ -133,6 +130,7 @@ class LiveAudioPlaybackEngine {
         padJob?.cancel()
         padJob = null
         padGain = 0f
+        AudioSynthEngine.stopAllPreviews()
         slots.values.forEach { slot ->
             runCatching {
                 if (slot.isPrepared && slot.player.isPlaying) {
@@ -217,7 +215,10 @@ class LiveAudioPlaybackEngine {
 
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(effectiveSpeed - slot.lastAppliedSpeed) > 0.05f) {
                             runCatching {
-                                slot.player.playbackParams = PlaybackParams().apply { speed = effectiveSpeed }
+                                slot.player.playbackParams = PlaybackParams().apply {
+                                    speed = effectiveSpeed
+                                    pitch = 1.0f
+                                }
                                 slot.lastAppliedSpeed = effectiveSpeed
                             }
                         }
@@ -263,7 +264,11 @@ class LiveAudioPlaybackEngine {
                 if (withinTriggerWindow && clip.id !in triggeredSfxClipIds) {
                     triggeredSfxClipIds += clip.id
                     PresetCatalog.sfxPresets.firstOrNull { it.id == clip.lockedSfxId }?.let { preset ->
-                        AudioSynthEngine.previewSfx(preset, (clip.audioConfig.volume * project.masterVolume).coerceIn(0f, 1.5f))
+                        AudioSynthEngine.previewSfx(
+                            preset = preset,
+                            volume = (clip.audioConfig.volume * project.masterVolume).coerceIn(0f, 1.5f),
+                            interruptPrevious = false
+                        )
                     }
                 }
             }
@@ -344,7 +349,10 @@ class LiveAudioPlaybackEngine {
                             baseSpeed = clip.playbackSpeed
                         ).coerceIn(0.25f, 3.0f)
                         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.M && abs(effSpeed - 1.0f) > 0.04f) {
-                            readyMp.playbackParams = PlaybackParams().apply { speed = effSpeed }
+                            readyMp.playbackParams = PlaybackParams().apply {
+                                speed = effSpeed
+                                pitch = 1.0f
+                            }
                             slot.lastAppliedSpeed = effSpeed
                         }
                         seekMediaPlayerExact(readyMp, safeMs)
@@ -404,10 +412,8 @@ class LiveAudioPlaybackEngine {
                 track.play()
 
                 val chunk = ShortArray(2048)
-                var p1 = 0.0
-                var p2 = 0.0
-                var p3 = 0.0
-                var p4 = 0.0
+                var activeSeed = padSeed
+                var synth = AudioSynthEngine.AmbientMusicSynth(sampleRate, activeSeed)
                 var sampleCursor = 0L
 
                 while (isActive && isEnginePlaying) {
@@ -416,17 +422,13 @@ class LiveAudioPlaybackEngine {
                         delay(45L)
                         continue
                     }
-                    val baseFreq = 98f + (padSeed % 5) * 12f
+                    if (padSeed != activeSeed) {
+                        activeSeed = padSeed
+                        synth = AudioSynthEngine.AmbientMusicSynth(sampleRate, activeSeed)
+                    }
                     for (i in chunk.indices) {
-                        val t = (sampleCursor + i).toDouble() / sampleRate
-                        val swell = 0.55 + 0.45 * sin(2.0 * PI * 0.16 * t)
-                        p1 += 2.0 * PI * baseFreq / sampleRate
-                        p2 += 2.0 * PI * (baseFreq * 1.189) / sampleRate
-                        p3 += 2.0 * PI * (baseFreq * 1.498) / sampleRate
-                        p4 += 2.0 * PI * (baseFreq * 2.245) / sampleRate
-                        val wave = 0.45 * sin(p1) + 0.22 * sin(p2) + 0.24 * sin(p3) + 0.12 * sin(p4)
-                        val warm = tanh(wave * swell * 1.15) * 0.24 * g
-                        chunk[i] = (warm.coerceIn(-0.95, 0.95) * Short.MAX_VALUE).toInt().toShort()
+                        val s = synth.nextSample(sampleCursor + i) * g
+                        chunk[i] = (s.coerceIn(-0.95f, 0.95f) * Short.MAX_VALUE).toInt().toShort()
                     }
                     sampleCursor += chunk.size
                     val written = track.write(chunk, 0, chunk.size)

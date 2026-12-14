@@ -165,19 +165,22 @@ fun EditorScreen(
     val context = LocalContext.current
 
     val mediaPickerLauncher = rememberLauncherForActivityResult(
-        contract = ActivityResultContracts.PickVisualMedia()
-    ) { uri: Uri? ->
-        if (uri != null) {
-            runCatching {
-                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+        contract = ActivityResultContracts.PickMultipleVisualMedia(20)
+    ) { uris: List<Uri> ->
+        if (uris.isNotEmpty()) {
+            val items = uris.map { uri ->
+                runCatching {
+                    context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+                }
+                val mime = context.contentResolver.getType(uri) ?: ""
+                val isVideoHint = when {
+                    mime.startsWith("video/") -> true
+                    mime.startsWith("image/") -> false
+                    else -> null
+                }
+                uri to isVideoHint
             }
-            val mime = context.contentResolver.getType(uri) ?: ""
-            val isVideoHint = when {
-                mime.startsWith("video/") -> true
-                mime.startsWith("image/") -> false
-                else -> null // Auto-detect via MediaExtractor / MMR inside MediaProbeHelper
-            }
-            viewModel.addMediaClip(uri, isVideoHint = isVideoHint, label = null)
+            viewModel.addMediaClips(items)
         }
     }
 
@@ -886,6 +889,7 @@ fun EditorScreen(
             onMoveClipLane = { id, delta -> viewModel.moveClipLane(id, delta) },
             onDuplicateSequentially = { id -> viewModel.duplicateClipSequentially(id) },
             onDuplicateToSubLayer = { id -> viewModel.duplicateClipToSubLayer(id) },
+            onPackTrackGaps = { trackType -> viewModel.packTrackSequentially(trackType) },
             onMoveTrackOrder = { type, delta -> viewModel.moveTrackOrder(type, delta) },
             onToggleTrackVisibility = { type -> viewModel.toggleTrackVisibility(type) },
             onToggleTrackLock = { type -> viewModel.toggleTrackLock(type) },

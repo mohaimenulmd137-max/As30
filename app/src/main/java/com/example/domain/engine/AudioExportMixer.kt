@@ -13,9 +13,7 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.PI
 import kotlin.math.min
-import kotlin.math.sin
 import kotlin.math.tanh
 
 data class EncodedAacFrame(
@@ -112,6 +110,9 @@ object AudioExportMixer {
             }
 
             if (sourcePcm != null && sourcePcm.isNotEmpty()) {
+                val cleanseFilter = if (clip.trackType == TrackType.VOICEOVER && clip.audioConfig.noiseReductionEnabled) {
+                    AudioSynthEngine.VoiceCleanseFilter(SAMPLE_RATE)
+                } else null
                 val startSample = ((clip.startMs * SAMPLE_RATE) / 1000L).toInt().coerceAtLeast(0)
                 val maxPlayableSamples = if (clip.trackType == TrackType.MUSIC) {
                     clipSamplesCount
@@ -131,16 +132,23 @@ object AudioExportMixer {
 
                     for (s in idx until blockEnd) {
                         val rel = s - startSample
-                        val srcIndex = (rel * speed).toInt()
-                        val srcSample = if (clip.trackType == TrackType.MUSIC) {
-                            sourcePcm[srcIndex % sourcePcm.size]
+                        val exactPos = rel.toDouble() * speed
+                        val idx0Raw = exactPos.toInt()
+                        val fracSpeed = (exactPos - idx0Raw).toFloat()
+                        val sampleFloat = if (clip.trackType == TrackType.MUSIC) {
+                            val i0 = idx0Raw % sourcePcm.size
+                            val i1 = (idx0Raw + 1) % sourcePcm.size
+                            sourcePcm[i0] + (sourcePcm[i1] - sourcePcm[i0]) * fracSpeed
                         } else {
-                            if (srcIndex in sourcePcm.indices) sourcePcm[srcIndex] else 0
+                            val s0 = if (idx0Raw in sourcePcm.indices) sourcePcm[idx0Raw].toFloat() else 0f
+                            val s1 = if ((idx0Raw + 1) in sourcePcm.indices) sourcePcm[idx0Raw + 1].toFloat() else s0
+                            s0 + (s1 - s0) * fracSpeed
                         }
                         val frac = (s - idx).toFloat() / blockSpan
                         val gain = gainStart + (gainEnd - gainStart) * frac
-                        val sampleNorm = srcSample / 32767f
-                        mixBuffer[s] += sampleNorm * gain
+                        val rawNorm = sampleFloat / 32767f
+                        val cleanNorm = cleanseFilter?.processSample(rawNorm) ?: rawNorm
+                        mixBuffer[s] += cleanNorm * gain
                     }
                     idx = blockEnd
                 }
@@ -430,7 +438,15 @@ object AudioExportMixer {
             if (srcRate == SAMPLE_RATE) {
                 decodedBuf.copyOf(min(decodedCount, maxSamples))
             } else {
-                // Simple linear resample from srcRate to 44100 Hz
+                // Mild anti-aliasing 1-pole lowpass when downsampling before linear interpolation
+                if (srcRate > SAMPLE_RATE) {
+                    val aaAlpha = (SAMPLE_RATE.toFloat() / srcRate.toFloat()).coerceIn(0.22f, 0.92f)
+                    var lp = decodedBuf[0].toFloat()
+                    for (i in 0 until decodedCount) {
+                        lp += aaAlpha * (decodedBuf[i].toFloat() - lp)
+                        decodedBuf[i] = lp.toInt().coerceIn(-32767, 32767).toShort()
+                    }
+                }
                 val ratio = srcRate.toDouble() / SAMPLE_RATE.toDouble()
                 val outLen = min(maxSamples, (decodedCount / ratio).toInt().coerceAtLeast(1))
                 val lastIdx = decodedCount - 1
@@ -452,20 +468,8 @@ object AudioExportMixer {
     }
 
     private fun generateAmbientCinemaPad(sampleCount: Int, seed: Int): ShortArray {
-        val baseFreq = 98f + (seed % 5) * 12f // Deep warm root (G2-C3)
         val out = ShortArray(sampleCount)
-        var p1 = 0.0; var p2 = 0.0; var p3 = 0.0; var p4 = 0.0
-        for (i in 0 until sampleCount) {
-            val t = i.toDouble() / SAMPLE_RATE
-            val swell = 0.55 + 0.45 * sin(2.0 * PI * 0.16 * t)
-            p1 += 2.0 * PI * baseFreq / SAMPLE_RATE
-            p2 += 2.0 * PI * (baseFreq * 1.189) / SAMPLE_RATE // minor 3rd
-            p3 += 2.0 * PI * (baseFreq * 1.498) / SAMPLE_RATE // 5th
-            p4 += 2.0 * PI * (baseFreq * 2.245) / SAMPLE_RATE // warm 9th shimmer
-            val wave = 0.45 * sin(p1) + 0.22 * sin(p2) + 0.24 * sin(p3) + 0.12 * sin(p4)
-            val warm = kotlin.math.tanh(wave * swell * 1.15) * 0.24
-            out[i] = (warm.coerceIn(-0.95, 0.95) * Short.MAX_VALUE).toInt().toShort()
-        }
+        AudioSynthEngine.AmbientMusicSynth(SAMPLE_RATE, seed).fillShortArray(out)
         return out
     }
 }

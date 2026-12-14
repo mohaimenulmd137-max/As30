@@ -13,6 +13,7 @@ import android.graphics.Path
 import android.graphics.PorterDuff
 import android.graphics.PorterDuffXfermode
 import android.graphics.RadialGradient
+import android.graphics.Rect
 import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
@@ -39,6 +40,7 @@ import com.example.domain.model.VfxConfig
 import com.example.domain.model.VfxEffectType
 import kotlin.math.abs
 import kotlin.math.cos
+import kotlin.math.roundToInt
 import kotlin.math.sin
 import kotlin.math.tan
 import kotlin.random.Random
@@ -53,6 +55,7 @@ class ExportFrameRenderer {
     private val scratchMatrix = Matrix()
     private val mediaPaint = Paint(Paint.ANTI_ALIAS_FLAG or Paint.FILTER_BITMAP_FLAG)
     private val scratchDestRect = RectF()
+    private val scratchSrcRect = Rect()
 
     fun renderProjectFrame(
         canvas: Canvas,
@@ -99,13 +102,13 @@ class ExportFrameRenderer {
                 (clip.trackType == TrackType.VIDEO || clip.trackType == TrackType.GRAPHICS || clip.trackType == TrackType.TEXT) &&
                 !clip.isHidden &&
                 (layerStateMap[clip.trackType]?.isVisible != false) &&
-                playheadMs in clip.startMs..clip.endMs
+                clip.isActiveAt(playheadMs, project.totalDurationMs)
         }
         val hasActiveVfx = project.clips.any { clip ->
             clip.trackType == TrackType.VFX &&
                 !clip.isHidden &&
                 (layerStateMap[TrackType.VFX]?.isVisible != false) &&
-                playheadMs in clip.startMs..clip.endMs &&
+                clip.isActiveAt(playheadMs, project.totalDurationMs) &&
                 clip.vfxConfig != null &&
                 clip.vfxConfig.effectType != VfxEffectType.NONE &&
                 clip.vfxConfig.effectType != VfxEffectType.CAMERA_SHAKE
@@ -164,12 +167,12 @@ class ExportFrameRenderer {
                 it.trackType == TrackType.ADJUSTMENT &&
                     !it.isHidden &&
                     (layerStateMap[TrackType.ADJUSTMENT]?.isVisible != false) &&
-                    playheadMs in it.startMs..it.endMs
+                    it.isActiveAt(playheadMs, project.totalDurationMs)
             }
             .fold(LumetriColorGrade()) { acc, c -> ColorGradingEngine.mergeAdjustmentGrades(acc, c.colorGrade) }
 
         val hasAdj = project.clips.any {
-            it.trackType == TrackType.ADJUSTMENT && !it.isHidden && playheadMs in it.startMs..it.endMs
+            it.trackType == TrackType.ADJUSTMENT && !it.isHidden && it.isActiveAt(playheadMs, project.totalDurationMs)
         }
 
         val visualClips = project.clips
@@ -177,7 +180,7 @@ class ExportFrameRenderer {
                 (it.trackType == TrackType.VIDEO || it.trackType == TrackType.GRAPHICS || it.trackType == TrackType.TEXT) &&
                     !it.isHidden &&
                     (layerStateMap[it.trackType]?.isVisible != false) &&
-                    playheadMs in it.startMs..it.endMs
+                    it.isActiveAt(playheadMs, project.totalDurationMs)
             }
             .sortedWith(
                 compareByDescending<TimelineClip> { layerStateMap[it.trackType]?.order ?: it.trackType.defaultOrder }
@@ -186,7 +189,7 @@ class ExportFrameRenderer {
 
         val activeShake = project.clips.firstOrNull {
             it.trackType == TrackType.VFX && !it.isHidden && (layerStateMap[TrackType.VFX]?.isVisible != false) &&
-                playheadMs in it.startMs..it.endMs && it.vfxConfig?.effectType == VfxEffectType.CAMERA_SHAKE
+                it.isActiveAt(playheadMs, project.totalDurationMs) && it.vfxConfig?.effectType == VfxEffectType.CAMERA_SHAKE
         }?.vfxConfig
         val shakeT = (playheadMs * 0.001f) * (activeShake?.speed ?: 1f)
         val shakeDxPx = if (activeShake != null) {
@@ -299,10 +302,12 @@ class ExportFrameRenderer {
                     val downFactor = (1f / (1f + effBlur * 0.45f)).coerceIn(0.06f, 0.7f)
                     val proxy = mediaProvider.buildBlurProxy(bmp, downFactor)
                     if (!proxy.isRecycled) {
-                        canvas.drawBitmap(proxy, null, scratchDestRect, mediaPaint)
+                        computeCenterCropSrcRect(proxy.width, proxy.height, width, height, scratchSrcRect)
+                        canvas.drawBitmap(proxy, scratchSrcRect, scratchDestRect, mediaPaint)
                     }
                 } else {
-                    canvas.drawBitmap(bmp, null, scratchDestRect, mediaPaint)
+                    computeCenterCropSrcRect(bmp.width, bmp.height, width, height, scratchSrcRect)
+                    canvas.drawBitmap(bmp, scratchSrcRect, scratchDestRect, mediaPaint)
                 }
             }
 
@@ -381,7 +386,7 @@ class ExportFrameRenderer {
             it.trackType == TrackType.VFX &&
                 !it.isHidden &&
                 (layerStateMap[TrackType.VFX]?.isVisible != false) &&
-                playheadMs in it.startMs..it.endMs
+                it.isActiveAt(playheadMs, project.totalDurationMs)
         }.forEach { vfxClip ->
             vfxClip.vfxConfig?.let { drawVfxToCanvas(canvas, width, height, it, playheadMs) }
         }
@@ -399,6 +404,24 @@ class ExportFrameRenderer {
                 }
                 canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), vigPaint)
             }
+        }
+    }
+
+    private fun computeCenterCropSrcRect(srcW: Int, srcH: Int, dstW: Int, dstH: Int, out: Rect) {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+            out.set(0, 0, srcW.coerceAtLeast(1), srcH.coerceAtLeast(1))
+            return
+        }
+        val srcAspect = srcW.toFloat() / srcH.toFloat()
+        val dstAspect = dstW.toFloat() / dstH.toFloat()
+        if (srcAspect > dstAspect) {
+            val cropW = (srcH * dstAspect).roundToInt().coerceIn(1, srcW)
+            val left = (srcW - cropW) / 2
+            out.set(left, 0, left + cropW, srcH)
+        } else {
+            val cropH = (srcW / dstAspect).roundToInt().coerceIn(1, srcH)
+            val top = (srcH - cropH) / 2
+            out.set(0, top, srcW, top + cropH)
         }
     }
 

@@ -435,7 +435,7 @@ object VideoExportEngine {
                                     !it.isHidden &&
                                     it.mediaSource?.isVideo == true &&
                                     !it.mediaSource.uriString.isNullOrBlank() &&
-                                    playheadMs in it.startMs..it.endMs
+                                    it.isActiveAt(playheadMs, project.totalDurationMs)
                             }
                         } else emptyList()
 
@@ -457,18 +457,18 @@ object VideoExportEngine {
                                         it.trackType == TrackType.ADJUSTMENT &&
                                             !it.isHidden &&
                                             (layerStateMap[TrackType.ADJUSTMENT]?.isVisible != false) &&
-                                            playheadMs in it.startMs..it.endMs
+                                            it.isActiveAt(playheadMs, project.totalDurationMs)
                                     }
                                     .fold(LumetriColorGrade()) { acc, c -> ColorGradingEngine.mergeAdjustmentGrades(acc, c.colorGrade) }
                                 val hasAdj = project.clips.any {
-                                    it.trackType == TrackType.ADJUSTMENT && !it.isHidden && playheadMs in it.startMs..it.endMs
+                                    it.trackType == TrackType.ADJUSTMENT && !it.isHidden && it.isActiveAt(playheadMs, project.totalDurationMs)
                                 }
                                 val mergedGrade = if (hasAdj) ColorGradingEngine.mergeAdjustmentGrades(gpuClip.colorGrade, activeAdj) else gpuClip.colorGrade
                                 val vig = if (hasAdj) activeAdj.vignette else 0.12f
 
                                 val activeShake = project.clips.firstOrNull {
                                     it.trackType == TrackType.VFX && !it.isHidden && (layerStateMap[TrackType.VFX]?.isVisible != false) &&
-                                        playheadMs in it.startMs..it.endMs && it.vfxConfig?.effectType == VfxEffectType.CAMERA_SHAKE
+                                        it.isActiveAt(playheadMs, project.totalDurationMs) && it.vfxConfig?.effectType == VfxEffectType.CAMERA_SHAKE
                                 }?.vfxConfig
                                 val shakeT = (playheadMs * 0.001f) * (activeShake?.speed ?: 1f)
                                 val shakeDxNorm = if (activeShake != null) {
@@ -1041,6 +1041,17 @@ object VideoExportEngine {
                     ext.release()
                     return null
                 }
+                if (seg.trimStartMs > 0L) {
+                    val trimUs = seg.trimStartMs * 1000L
+                    ext.selectTrack(vIdx)
+                    ext.seekTo(trimUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
+                    val nearestSyncUs = ext.sampleTime
+                    if (nearestSyncUs < 0L || abs(nearestSyncUs - trimUs) > 350_000L) {
+                        // Trim point sits far from an IDR keyframe; fall back to frame-accurate GPU transcoder
+                        ext.release()
+                        return null
+                    }
+                }
                 val aMime = aFmt?.getString(MediaFormat.KEY_MIME)
                 val aRate = if (aFmt != null && aFmt.containsKey(MediaFormat.KEY_SAMPLE_RATE)) aFmt.getInteger(MediaFormat.KEY_SAMPLE_RATE) else 0
                 val aCh = if (aFmt != null && aFmt.containsKey(MediaFormat.KEY_CHANNEL_COUNT)) aFmt.getInteger(MediaFormat.KEY_CHANNEL_COUNT) else 0
@@ -1099,7 +1110,7 @@ object VideoExportEngine {
                 val trimStartUs = spec.clip.trimStartMs.coerceAtLeast(0L) * 1000L
                 val trimEndUs = (spec.clip.trimStartMs + spec.clip.durationMs).coerceAtLeast(spec.clip.trimStartMs + 500L) * 1000L
                 if (trimStartUs > 0L) {
-                    extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_PREVIOUS_SYNC)
+                    extractor.seekTo(trimStartUs, MediaExtractor.SEEK_TO_CLOSEST_SYNC)
                 }
 
                 var segAnchorUs = -1L
@@ -1132,10 +1143,19 @@ object VideoExportEngine {
                     val flags = extractor.sampleFlags
                     if (!sawInitialSync && isVideo && (flags and MediaExtractor.SAMPLE_FLAG_SYNC) != 0) {
                         sawInitialSync = true
+                        segAnchorUs = samplePtsUs
                     }
 
-                    if (sawInitialSync && (samplePtsUs >= trimStartUs - 40_000L || segAnchorUs < 0L)) {
-                        if (segAnchorUs < 0L) segAnchorUs = samplePtsUs
+                    val shouldWritePacket = sawInitialSync && (
+                        if (isVideo) {
+                            if (segAnchorUs < 0L) segAnchorUs = samplePtsUs
+                            samplePtsUs >= segAnchorUs - 10_000L
+                        } else {
+                            segAnchorUs >= 0L && samplePtsUs >= segAnchorUs - 20_000L && samplePtsUs <= trimEndUs + 80_000L
+                        }
+                        )
+
+                    if (shouldWritePacket) {
                         // Preserve relative B-frame PTS order within segment without clamping backward PTS deltas
                         val relPtsUs = (samplePtsUs - segAnchorUs).coerceAtLeast(0L)
                         val rawOutPtsUs = segmentOffsetUs + relPtsUs
@@ -1194,8 +1214,9 @@ object VideoExportEngine {
                 }
                 extractor.release()
                 activeExtractor = null
+                val expectedSegEndUs = segmentOffsetUs + (spec.clip.durationMs * 1000L)
                 cumulativeTimelineDurUs += spec.clip.durationMs * 1000L
-                segmentOffsetUs = maxOf(segMaxVideoPtsUs, segMaxAudioPtsUs) + 33_333L
+                segmentOffsetUs = maxOf(expectedSegEndUs, segMaxVideoPtsUs + 33_333L)
             }
 
             runCatching { muxer.stop() }.getOrElse { return null }

@@ -16,9 +16,8 @@ import java.io.File
 import java.io.FileInputStream
 import java.nio.ByteBuffer
 import java.nio.ByteOrder
-import kotlin.math.PI
 import kotlin.math.min
-import kotlin.math.sin
+import kotlin.math.roundToInt
 import kotlin.math.tanh
 
 /**
@@ -333,11 +332,11 @@ class StreamingAudioExportSession(
         private var reader: IncrementalAudioSourceReader? = null
         private var openAttempted = false
         private var useAmbientFallback = false
-        private var ambientPhase1 = 0.0
-        private var ambientPhase2 = 0.0
-        private var ambientPhase3 = 0.0
-        private var ambientPhase4 = 0.0
-        private var lastAmbientSampleIdx = -1L
+        private val ambientSynth by lazy { AudioSynthEngine.AmbientMusicSynth(sampleRate, clip.audioConfig.waveformSeed) }
+        private val voiceCleanseFilter: AudioSynthEngine.VoiceCleanseFilter? =
+            if (clip.trackType == TrackType.VOICEOVER && clip.audioConfig.noiseReductionEnabled) {
+                AudioSynthEngine.VoiceCleanseFilter(sampleRate)
+            } else null
 
         fun mixInto(windowStart: Long, count: Int, dst: FloatArray) {
             val windowEnd = windowStart + count
@@ -379,17 +378,16 @@ class StreamingAudioExportSession(
                 for (i in startInWindow until endInWindow) {
                     val absSample = windowStart + i
                     val relTimeline = absSample - clipStartSample
-                    val neededSrcIdx = (relTimeline * speed).toLong()
-                    val sampleShort = activeReader.readSampleAt(neededSrcIdx)
+                    val sampleNormRaw = activeReader.readInterpolatedSampleAt(relTimeline.toDouble() * speed) / 32767f
+                    val cleanSample = voiceCleanseFilter?.processSample(sampleNormRaw) ?: sampleNormRaw
                     val frac = (i - startInWindow).toFloat() / span
                     val gain = gainStart + (gainEnd - gainStart) * frac
-                    dst[i] += (sampleShort / 32767f) * gain
+                    dst[i] += cleanSample * gain
                 }
             } else if (useAmbientFallback) {
-                val baseFreq = 98f + (clip.audioConfig.waveformSeed % 5) * 12f
                 for (i in startInWindow until endInWindow) {
                     val absSample = windowStart + i
-                    val s = generateAmbientPadSample(absSample, baseFreq)
+                    val s = ambientSynth.nextSample(absSample)
                     val frac = (i - startInWindow).toFloat() / span
                     val gain = gainStart + (gainEnd - gainStart) * frac
                     dst[i] += s * gain
@@ -399,26 +397,6 @@ class StreamingAudioExportSession(
             if (windowEnd >= clipEndSample) {
                 close()
             }
-        }
-
-        private fun generateAmbientPadSample(sampleIdx: Long, baseFreq: Float): Float {
-            if (lastAmbientSampleIdx != sampleIdx - 1L) {
-                val t = sampleIdx.toDouble() / sampleRate
-                ambientPhase1 = (2.0 * PI * baseFreq * t) % (2.0 * PI)
-                ambientPhase2 = (2.0 * PI * (baseFreq * 1.189) * t) % (2.0 * PI)
-                ambientPhase3 = (2.0 * PI * (baseFreq * 1.498) * t) % (2.0 * PI)
-                ambientPhase4 = (2.0 * PI * (baseFreq * 2.245) * t) % (2.0 * PI)
-            } else {
-                ambientPhase1 += 2.0 * PI * baseFreq / sampleRate
-                ambientPhase2 += 2.0 * PI * (baseFreq * 1.189) / sampleRate
-                ambientPhase3 += 2.0 * PI * (baseFreq * 1.498) / sampleRate
-                ambientPhase4 += 2.0 * PI * (baseFreq * 2.245) / sampleRate
-            }
-            lastAmbientSampleIdx = sampleIdx
-            val t = sampleIdx.toDouble() / sampleRate
-            val swell = 0.55 + 0.45 * sin(2.0 * PI * 0.16 * t)
-            val wave = 0.45 * sin(ambientPhase1) + 0.22 * sin(ambientPhase2) + 0.24 * sin(ambientPhase3) + 0.12 * sin(ambientPhase4)
-            return (tanh(wave * swell * 1.15) * 0.24).toFloat()
         }
 
         fun close() {
@@ -453,10 +431,17 @@ private class IncrementalAudioSourceReader(
     private var ringStartSample: Long = 0L
     private var ringCount: Int = 0
     private var totalSourceRead: Long = 0L
-    private var resamplePhaseAcc: Double = 0.0
+    private var prevMonoSample: Double = 0.0
+    private var hasPrevMono: Boolean = false
+    private var aaLpState: Double = 0.0
+    private var nextTargetSrcCursor: Double = 0.0
 
     fun open(): Boolean {
-        resamplePhaseAcc = 0.0
+        totalSourceRead = 0L
+        hasPrevMono = false
+        prevMonoSample = 0.0
+        aaLpState = 0.0
+        nextTargetSrcCursor = 0.0
         if (pathOrUri.endsWith(".wav", ignoreCase = true) && !pathOrUri.startsWith("content://")) {
             val f = File(pathOrUri)
             if (f.exists() && f.length() > 44L) {
@@ -531,6 +516,14 @@ private class IncrementalAudioSourceReader(
         return if (offset in 0 until ringCount) ring[offset] else 0
     }
 
+    fun readInterpolatedSampleAt(exactPos: Double): Float {
+        val idx0 = exactPos.toLong().coerceAtLeast(0L)
+        val frac = (exactPos - idx0).toFloat().coerceIn(0f, 1f)
+        val s1 = readSampleAt(idx0 + 1L).toFloat()
+        val s0 = readSampleAt(idx0).toFloat()
+        return s0 + (s1 - s0) * frac
+    }
+
     private fun decodeMoreIntoRing(): Boolean {
         // Shift old consumed samples out when ring is over half full
         if (ringCount > ringCapacity / 2) {
@@ -596,18 +589,39 @@ private class IncrementalAudioSourceReader(
                                 .toInt()
                                 .coerceIn(0, framesInChunk)
                         } else 0
-                        val ratio = targetSampleRate.toDouble() / srcSampleRate.toDouble()
+                        val srcStep = srcSampleRate.toDouble() / targetSampleRate.toDouble()
+                        val aaAlpha = (targetSampleRate.toDouble() / srcSampleRate.toDouble()).coerceIn(0.22, 0.92)
                         for (f in 0 until framesInChunk) {
                             var sum = 0
                             for (c in 0 until ch) sum += outBuf.short.toInt()
                             if (f >= skipFrames) {
-                                totalSourceRead++
-                                val avg = (sum / ch).toShort()
-                                resamplePhaseAcc += ratio
-                                while (resamplePhaseAcc >= 1.0 && ringCount < ringCapacity) {
-                                    ring[ringCount++] = avg
-                                    resamplePhaseAcc -= 1.0
+                                val rawMono = sum.toDouble() / ch.toDouble()
+                                val filtered = if (srcSampleRate > targetSampleRate) {
+                                    aaLpState += aaAlpha * (rawMono - aaLpState)
+                                    aaLpState
+                                } else rawMono
+
+                                val currIdx = totalSourceRead
+                                if (!hasPrevMono) {
+                                    prevMonoSample = filtered
+                                    hasPrevMono = true
                                 }
+                                if (srcSampleRate == targetSampleRate) {
+                                    if (ringCount < ringCapacity) {
+                                        ring[ringCount++] = filtered.roundToInt().coerceIn(-32767, 32767).toShort()
+                                    }
+                                    nextTargetSrcCursor = (currIdx + 1L).toDouble()
+                                } else {
+                                    val prevIdx = (currIdx - 1L).coerceAtLeast(0L).toDouble()
+                                    while (nextTargetSrcCursor <= currIdx.toDouble() && ringCount < ringCapacity) {
+                                        val frac = (nextTargetSrcCursor - prevIdx).coerceIn(0.0, 1.0)
+                                        val interp = prevMonoSample + (filtered - prevMonoSample) * frac
+                                        ring[ringCount++] = interp.roundToInt().coerceIn(-32767, 32767).toShort()
+                                        nextTargetSrcCursor += srcStep
+                                    }
+                                }
+                                prevMonoSample = filtered
+                                totalSourceRead++
                             }
                         }
                     }
@@ -630,7 +644,10 @@ private class IncrementalAudioSourceReader(
     }
 
     private fun restartSourceForLoop(): Boolean {
-        resamplePhaseAcc = 0.0
+        hasPrevMono = false
+        prevMonoSample = 0.0
+        aaLpState = 0.0
+        nextTargetSrcCursor = 0.0
         wavStream?.let { old ->
             runCatching { old.close() }
             wavStream = null

@@ -816,6 +816,12 @@ data class TimelineClip(
             }
         }
 
+    fun isActiveAt(playheadMs: Long, totalDurationMs: Long = Long.MAX_VALUE): Boolean {
+        if (durationMs <= 0L) return false
+        if (playheadMs >= startMs && playheadMs < endMs) return true
+        return playheadMs == endMs && endMs >= totalDurationMs
+    }
+
     fun computeSourcePositionMs(playheadMs: Long, loopWithinSource: Boolean = false): Long {
         val localMs = (playheadMs - startMs).coerceIn(0L, durationMs.coerceAtLeast(0L))
         val remappedMs = SpeedRampEngine.computeRemappedVideoTimeMs(

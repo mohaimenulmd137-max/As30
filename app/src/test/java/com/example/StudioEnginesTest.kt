@@ -823,6 +823,88 @@ class StudioEnginesTest {
         assertEquals(250L, com.example.ui.editor.quantizeBucketStepMs(400L))
         assertEquals(5_000L, com.example.ui.editor.quantizeBucketStepMs(15_000L))
     }
+
+    @Test
+    fun `adjacent edge-to-edge clips switch cleanly via half-open isActiveAt boundaries`() {
+        val clip1 = TimelineClip(trackType = TrackType.VIDEO, title = "Clip 1", startMs = 0L, durationMs = 5_000L)
+        val clip2 = TimelineClip(trackType = TrackType.VIDEO, title = "Clip 2", startMs = 5_000L, durationMs = 5_000L)
+        val totalDur = 10_000L
+
+        assertTrue(clip1.isActiveAt(0L, totalDur))
+        assertTrue(clip1.isActiveAt(4_999L, totalDur))
+        // Exact boundary 5000ms must hand off to Clip 2 with zero overlap freeze
+        assertTrue(!clip1.isActiveAt(5_000L, totalDur))
+        assertTrue(clip2.isActiveAt(5_000L, totalDur))
+        assertTrue(clip2.isActiveAt(9_999L, totalDur))
+        // Final frame at project end holds last frame
+        assertTrue(clip2.isActiveAt(10_000L, totalDur))
+    }
+
+    @Test
+    fun `magnetic snap, sequential non-overlapping placement, and pack flush prevent gaps and sub-layer jumps`() {
+        val c1 = TimelineClip(id = "c1", trackType = TrackType.VIDEO, laneIndex = 0, title = "C1", startMs = 0L, durationMs = 5_000L)
+        val c2 = TimelineClip(id = "c2", trackType = TrackType.VIDEO, laneIndex = 0, title = "C2", startMs = 5_000L, durationMs = 4_000L)
+        val all = listOf(c1, c2)
+
+        // Dragging c2 near c1.endMs (4920ms) snaps magnetically to flush 5000ms
+        val snap = com.example.ui.editor.computeMagneticSnapMove(
+            proposedStartMs = 4_920L,
+            durationMs = 4_000L,
+            clipId = "c2",
+            trackType = TrackType.VIDEO,
+            laneIndex = 0,
+            allClips = all,
+            playheadMs = 1_500L,
+            snapThresholdMs = 200L
+        )
+        assertEquals(5_000L, snap.snappedStartMs)
+        assertEquals(5_000L, snap.snapLineMs)
+
+        // Attempting to drag c2 onto c1 resolves back to 5000ms without overlap
+        val nonOverlap = com.example.ui.editor.EditorViewModel.resolveNonOverlappingStartMs(
+            desiredStartMs = 4_200L,
+            currentStartMs = 5_000L,
+            durationMs = 4_000L,
+            siblings = listOf(c1)
+        )
+        assertEquals(5_000L, nonOverlap)
+
+        // Sequential text/audio placement advances past existing chain on lane 0 cleanly
+        val t1 = TimelineClip(id = "t1", trackType = TrackType.TEXT, laneIndex = 0, title = "T1", startMs = 1_000L, durationMs = 3_000L)
+        val nextTextStart = com.example.ui.editor.EditorViewModel.resolveSequentialStartAt(
+            clips = listOf(t1),
+            trackType = TrackType.TEXT,
+            desiredStartMs = 1_500L,
+            durationMs = 3_000L,
+            laneIndex = 0
+        )
+        assertEquals(4_000L, nextTextStart)
+
+        // Packing closes accidental gaps on lane 0 to exact edge-to-edge 0ms gap
+        val gapped = listOf(
+            c1.copy(startMs = 400L),
+            c2.copy(startMs = 6_200L)
+        )
+        val packed = com.example.ui.editor.EditorViewModel.packTrackClipsSequentially(gapped, TrackType.VIDEO)
+        assertEquals(0L, packed[0].startMs)
+        assertEquals(5_000L, packed[1].startMs)
+    }
+
+    @Test
+    fun `ambient music synth and voice cleanse filter produce musical non-zero output and attenuate low rumble`() {
+        val synth = AudioSynthEngine.AmbientMusicSynth(44100, seed = 3)
+        val musicBuf = ShortArray(44100)
+        synth.fillShortArray(musicBuf)
+        val musicPeak = musicBuf.maxOf { kotlin.math.abs(it.toInt()) }
+        assertTrue("Ambient music should be audible, got peak=$musicPeak", musicPeak > 800)
+
+        val filter = AudioSynthEngine.VoiceCleanseFilter(44100)
+        // Low rumble DC/sub-noise should be strongly attenuated
+        var rumbleOutPeak = 0f
+        for (i in 0 until 8000) {
+            val v = kotlin.math.abs(filter.processSample(0.002f))
+            if (i > 4000 && v > rumbleOutPeak) rumbleOutPeak = v
+        }
+        assertTrue("Expected noise expander + HPF to attenuate constant sub-threshold floor, got $rumbleOutPeak", rumbleOutPeak < 0.001f)
+    }
 }
-
-

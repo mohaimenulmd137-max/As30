@@ -61,6 +61,7 @@ import androidx.compose.material3.Text
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
+import androidx.compose.runtime.key
 import androidx.compose.runtime.mutableFloatStateOf
 import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableLongStateOf
@@ -171,6 +172,22 @@ internal object TimelineThumbnailCache {
 
     fun get(uriString: String, bucketMs: Long): Bitmap? = cache.get(keyFor(uriString, bucketMs))
 
+    fun findNearest(uriString: String, targetMs: Long): Bitmap? {
+        val prefix = "${uriString.hashCode()}_"
+        var bestBmp: Bitmap? = null
+        var bestDiff = Long.MAX_VALUE
+        for ((k, bmp) in cache.snapshot()) {
+            if (!k.startsWith(prefix) || bmp.isRecycled) continue
+            val bucket = k.removePrefix(prefix).toLongOrNull() ?: continue
+            val diff = abs(bucket - targetMs)
+            if (diff < bestDiff) {
+                bestDiff = diff
+                bestBmp = bmp
+            }
+        }
+        return bestBmp
+    }
+
     suspend fun loadFrame(context: Context, uriString: String, sourceMs: Long, bucketMs: Long): Bitmap? {
         val key = keyFor(uriString, bucketMs)
         cache.get(key)?.let { return it }
@@ -210,6 +227,105 @@ internal object TimelineThumbnailCache {
     }
 }
 
+internal data class MagneticSnapResult(
+    val snappedStartMs: Long,
+    val snapLineMs: Long?
+)
+
+internal fun computeMagneticSnapMove(
+    proposedStartMs: Long,
+    durationMs: Long,
+    clipId: String,
+    trackType: TrackType,
+    laneIndex: Int,
+    allClips: List<TimelineClip>,
+    playheadMs: Long,
+    snapThresholdMs: Long
+): MagneticSnapResult {
+    val safeStart = proposedStartMs.coerceAtLeast(0L)
+    if (snapThresholdMs <= 0L) return MagneticSnapResult(safeStart, null)
+
+    data class SnapCandidate(val ms: Long, val priority: Int)
+    val candidates = buildList {
+        add(SnapCandidate(0L, 1))
+        add(SnapCandidate(playheadMs.coerceAtLeast(0L), 1))
+        allClips.forEach { other ->
+            if (other.id != clipId) {
+                val prio = if (other.trackType == trackType && other.laneIndex == laneIndex) 0 else 2
+                add(SnapCandidate(other.startMs, prio))
+                add(SnapCandidate(other.endMs, prio))
+            }
+        }
+    }
+
+    var bestStart = safeStart
+    var bestLine: Long? = null
+    var bestDist = snapThresholdMs + 1L
+    var bestPrio = Int.MAX_VALUE
+
+    candidates.forEach { cand ->
+        val distStart = abs(safeStart - cand.ms)
+        if (distStart <= snapThresholdMs && (distStart < bestDist || (distStart == bestDist && cand.priority < bestPrio))) {
+            bestDist = distStart
+            bestPrio = cand.priority
+            bestStart = cand.ms.coerceAtLeast(0L)
+            bestLine = cand.ms
+        }
+        val proposedEnd = safeStart + durationMs
+        val distEnd = abs(proposedEnd - cand.ms)
+        val candidateStartFromEnd = (cand.ms - durationMs).coerceAtLeast(0L)
+        if (distEnd <= snapThresholdMs && cand.ms >= durationMs &&
+            (distEnd < bestDist || (distEnd == bestDist && cand.priority < bestPrio))
+        ) {
+            bestDist = distEnd
+            bestPrio = cand.priority
+            bestStart = candidateStartFromEnd
+            bestLine = cand.ms
+        }
+    }
+
+    return MagneticSnapResult(bestStart, bestLine)
+}
+
+internal fun computeMagneticSnapEdge(
+    proposedEdgeMs: Long,
+    clipId: String,
+    trackType: TrackType,
+    laneIndex: Int,
+    allClips: List<TimelineClip>,
+    playheadMs: Long,
+    snapThresholdMs: Long
+): MagneticSnapResult {
+    val safeEdge = proposedEdgeMs.coerceAtLeast(0L)
+    if (snapThresholdMs <= 0L) return MagneticSnapResult(safeEdge, null)
+
+    var bestEdge = safeEdge
+    var bestLine: Long? = null
+    var bestDist = snapThresholdMs + 1L
+    var bestPrio = Int.MAX_VALUE
+
+    fun consider(targetMs: Long, prio: Int) {
+        val d = abs(safeEdge - targetMs)
+        if (d <= snapThresholdMs && (d < bestDist || (d == bestDist && prio < bestPrio))) {
+            bestDist = d
+            bestPrio = prio
+            bestEdge = targetMs.coerceAtLeast(0L)
+            bestLine = targetMs
+        }
+    }
+
+    consider(0L, 1)
+    consider(playheadMs.coerceAtLeast(0L), 1)
+    allClips.forEach { other ->
+        if (other.id != clipId) {
+            val prio = if (other.trackType == trackType && other.laneIndex == laneIndex) 0 else 2
+            consider(other.startMs, prio)
+            consider(other.endMs, prio)
+        }
+    }
+    return MagneticSnapResult(bestEdge, bestLine)
+}
+
 private data class TimelineLaneRow(
     val layer: TrackLayerState,
     val laneIndex: Int
@@ -232,13 +348,18 @@ fun MultiTrackTimeline(
     modifier: Modifier = Modifier,
     onMoveClipLane: (clipId: String, delta: Int) -> Unit = { _, _ -> },
     onDuplicateSequentially: (clipId: String) -> Unit = {},
-    onDuplicateToSubLayer: (clipId: String) -> Unit = {}
+    onDuplicateToSubLayer: (clipId: String) -> Unit = {},
+    onPackTrackGaps: (TrackType) -> Unit = {}
 ) {
     var pxPerSecDp by remember { mutableFloatStateOf(46f) }
     var isPinching by remember { mutableStateOf(false) }
     var lastPinchEndTimeMs by remember { mutableLongStateOf(0L) }
+    var snapGuideMs by remember { mutableStateOf<Long?>(null) }
     val density = LocalDensity.current
     val pxPerMs = with(density) { (pxPerSecDp.dp.toPx()) / 1000f }
+    val snapThresholdMs = if (pxPerMs > 0f) {
+        with(density) { (14.dp.toPx() / pxPerMs).toLong().coerceIn(80L, 2_000L) }
+    } else 250L
     val verticalScroll = rememberScrollState()
     val sortedLayers = remember(project.trackLayers) {
         project.trackLayers.sortedBy { it.order }
@@ -316,6 +437,12 @@ fun MultiTrackTimeline(
                     tint = AmberDocumentary,
                     tag = "clip_copy_sublayer",
                     onClick = { onDuplicateToSubLayer(selectedClip.id) }
+                )
+                TimelineQuickActionChip(
+                    label = if (isBangla) "ফাঁকা বন্ধ" else "Pack Flush",
+                    tint = EmeraldAudio,
+                    tag = "clip_pack_gaps",
+                    onClick = { onPackTrackGaps(selectedClip.trackType) }
                 )
                 if (!selectedClip.isLocked && (selectedClip.sourceDurationMs == 0L || selectedClip.trackType == TrackType.MUSIC)) {
                     TimelineQuickActionChip(
@@ -666,21 +793,25 @@ fun MultiTrackTimeline(
                                     scrollOffsetPx = scrollOffsetPx,
                                     pxPerMs = pxPerMs,
                                     viewportWidthPx = timelineViewportPx,
+                                    playheadMs = playheadMs,
+                                    snapThresholdMs = snapThresholdMs,
                                     isPinching = isPinching,
                                     onSelectClip = onSelectClip,
                                     onMoveClip = onMoveClip,
-                                    onTrimClip = onTrimClip
+                                    onTrimClip = onTrimClip,
+                                    onSnapGuideChange = { snapGuideMs = it }
                                 )
                             }
                         }
                     }
 
-                    // 1:1 Ruler Alignment Vertical Drop-Guides for Selected Clip Start & End
-                    if (selectedClip != null) {
-                        val selStartX = scrollOffsetPx + (selectedClip.startMs * pxPerMs)
-                        val selEndX = scrollOffsetPx + (selectedClip.endMs * pxPerMs)
+                    // 1:1 Ruler Alignment Vertical Drop-Guides for Selected Clip Start & End + Magnetic Snap Line
+                    if (selectedClip != null || snapGuideMs != null) {
+                        val selStartX = selectedClip?.let { scrollOffsetPx + (it.startMs * pxPerMs) }
+                        val selEndX = selectedClip?.let { scrollOffsetPx + (it.endMs * pxPerMs) }
+                        val snapX = snapGuideMs?.let { scrollOffsetPx + (it * pxPerMs) }
                         Canvas(modifier = Modifier.fillMaxSize()) {
-                            listOf(selStartX, selEndX).forEach { gx ->
+                            listOfNotNull(selStartX, selEndX).forEach { gx ->
                                 if (gx in -10f..(size.width + 10f)) {
                                     drawLine(
                                         color = CyanPlayhead.copy(alpha = 0.55f),
@@ -689,6 +820,14 @@ fun MultiTrackTimeline(
                                         strokeWidth = 2f
                                     )
                                 }
+                            }
+                            if (snapX != null && snapX in -10f..(size.width + 10f)) {
+                                drawLine(
+                                    color = EmeraldAudio.copy(alpha = 0.92f),
+                                    start = Offset(snapX, 0f),
+                                    end = Offset(snapX, size.height),
+                                    strokeWidth = 3f
+                                )
                             }
                         }
                     }
@@ -924,15 +1063,21 @@ private fun TimelineTrackClipsRow(
     scrollOffsetPx: Float,
     pxPerMs: Float,
     viewportWidthPx: Float,
+    playheadMs: Long,
+    snapThresholdMs: Long,
     isPinching: Boolean,
     onSelectClip: (String?) -> Unit,
     onMoveClip: (String, Long) -> Unit,
-    onTrimClip: (String, Long, Long) -> Unit
+    onTrimClip: (String, Long, Long) -> Unit,
+    onSnapGuideChange: (Long?) -> Unit
 ) {
     val trackColor = trackColorFor(layer.trackType)
     val density = LocalDensity.current
     val context = LocalContext.current
     val currentPxPerMs by rememberUpdatedState(pxPerMs)
+    val currentPlayheadMs by rememberUpdatedState(playheadMs)
+    val currentSnapThresholdMs by rememberUpdatedState(snapThresholdMs)
+    val currentAllClips by rememberUpdatedState(allProjectClips)
     val filmTileWidthPx = with(density) { 44.dp.toPx() }.coerceAtLeast(36f)
 
     Box(
@@ -950,7 +1095,9 @@ private fun TimelineTrackClipsRow(
                 scrollOffsetPx = scrollOffsetPx,
                 pxPerMs = pxPerMs,
                 viewportWidthPx = viewportWidthPx
-            ) ?: return@forEach
+            )
+            if (slice != null) {
+            key(clip.id) {
 
             val visWidthDp = with(density) { slice.visWidthPx.toDp() }
             val isSelected = clip.id == selectedClipId
@@ -1018,13 +1165,28 @@ private fun TimelineTrackClipsRow(
                                 onSelectClip(latestClip.id)
                                 dragStartMs = latestClip.startMs
                                 dragAccumPx = 0f
+                                onSnapGuideChange(null)
                             },
                             onHorizontalDrag = { change, dragAmount ->
                                 change.consume()
                                 dragAccumPx += dragAmount
                                 val deltaMs = (dragAccumPx / currentPxPerMs).toLong()
-                                onMoveClip(latestClip.id, (dragStartMs + deltaMs).coerceAtLeast(0L))
-                            }
+                                val rawStart = (dragStartMs + deltaMs).coerceAtLeast(0L)
+                                val snap = computeMagneticSnapMove(
+                                    proposedStartMs = rawStart,
+                                    durationMs = latestClip.durationMs,
+                                    clipId = latestClip.id,
+                                    trackType = latestClip.trackType,
+                                    laneIndex = latestClip.laneIndex,
+                                    allClips = currentAllClips,
+                                    playheadMs = currentPlayheadMs,
+                                    snapThresholdMs = currentSnapThresholdMs
+                                )
+                                onSnapGuideChange(snap.snapLineMs)
+                                onMoveClip(latestClip.id, snap.snappedStartMs)
+                            },
+                            onDragEnd = { onSnapGuideChange(null) },
+                            onDragCancel = { onSnapGuideChange(null) }
                         )
                     }
                     .testTag("timeline_clip_${clip.id}")
@@ -1228,18 +1390,32 @@ private fun TimelineTrackClipsRow(
                                         initStart = latestClip.startMs
                                         initEnd = latestClip.endMs
                                         accum = 0f
+                                        onSnapGuideChange(null)
                                     },
                                     onHorizontalDrag = { change, dragAmount ->
                                         change.consume()
                                         accum += dragAmount
                                         val deltaMs = (accum / currentPxPerMs).toLong()
-                                        val nextStart = (initStart + deltaMs).coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
+                                        val rawStart = (initStart + deltaMs).coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
+                                        val snap = computeMagneticSnapEdge(
+                                            proposedEdgeMs = rawStart,
+                                            clipId = latestClip.id,
+                                            trackType = latestClip.trackType,
+                                            laneIndex = latestClip.laneIndex,
+                                            allClips = currentAllClips,
+                                            playheadMs = currentPlayheadMs,
+                                            snapThresholdMs = currentSnapThresholdMs
+                                        )
+                                        onSnapGuideChange(snap.snapLineMs)
+                                        val nextStart = snap.snappedStartMs.coerceIn(0L, (initEnd - 200L).coerceAtLeast(0L))
                                         onTrimClip(
                                             latestClip.id,
                                             nextStart,
                                             (initEnd - nextStart).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
                                         )
-                                    }
+                                    },
+                                    onDragEnd = { onSnapGuideChange(null) },
+                                    onDragCancel = { onSnapGuideChange(null) }
                                 )
                             }
                             .testTag("clip_left_trim_handle"),
@@ -1264,17 +1440,33 @@ private fun TimelineTrackClipsRow(
                                     onDragStart = {
                                         initDur = latestClip.durationMs
                                         accum = 0f
+                                        onSnapGuideChange(null)
                                     },
                                     onHorizontalDrag = { change, dragAmount ->
                                         change.consume()
                                         accum += dragAmount
                                         val deltaMs = (accum / currentPxPerMs).toLong()
+                                        val rawEnd = latestClip.startMs + (initDur + deltaMs).coerceAtLeast(200L)
+                                        val snap = computeMagneticSnapEdge(
+                                            proposedEdgeMs = rawEnd,
+                                            clipId = latestClip.id,
+                                            trackType = latestClip.trackType,
+                                            laneIndex = latestClip.laneIndex,
+                                            allClips = currentAllClips,
+                                            playheadMs = currentPlayheadMs,
+                                            snapThresholdMs = currentSnapThresholdMs
+                                        )
+                                        onSnapGuideChange(snap.snapLineMs)
+                                        val snappedDur = (snap.snappedStartMs - latestClip.startMs)
+                                            .coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
                                         onTrimClip(
                                             latestClip.id,
                                             latestClip.startMs,
-                                            (initDur + deltaMs).coerceIn(200L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                                            snappedDur
                                         )
-                                    }
+                                    },
+                                    onDragEnd = { onSnapGuideChange(null) },
+                                    onDragCancel = { onSnapGuideChange(null) }
                                 )
                             }
                             .testTag("clip_right_trim_handle"),
@@ -1283,6 +1475,8 @@ private fun TimelineTrackClipsRow(
                         Box(modifier = Modifier.width(2.5.dp).height(16.dp).background(StudioObsidian, RoundedCornerShape(1.dp)))
                     }
                 }
+            }
+            }
             }
         }
     }
