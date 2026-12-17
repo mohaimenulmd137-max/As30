@@ -843,7 +843,231 @@ class ExampleRobolectricTest {
             vm.project.value?.clips?.last()?.investigativeConfig?.toolType
         )
     }
+
+    @Test
+    fun `project serializer roundtrips cropConfig and media source dimensions, and crop rects respect Fit vs Fill modes`() {
+        val croppedClip = TimelineClip(
+            trackType = TrackType.VIDEO,
+            title = "Cropped Clip",
+            startMs = 0L,
+            durationMs = 8_000L,
+            sourceDurationMs = 8_000L,
+            mediaSource = com.example.domain.model.MediaSource(
+                uriString = "content://media/external/video/999",
+                isVideo = true,
+                label = "999",
+                sourceWidth = 1920,
+                sourceHeight = 1080
+            ),
+            cropConfig = com.example.domain.model.CropConfig(
+                left = 0.25f,
+                top = 0.10f,
+                right = 0.75f,
+                bottom = 0.90f,
+                aspectPreset = com.example.domain.model.CropAspectPreset.RATIO_4_5,
+                fillFrame = false
+            ),
+            borderConfig = BorderConfig(
+                style = BorderShapeStyle.RECT_SOLID,
+                thicknessDp = 5f,
+                insetPercent = 0.03f
+            )
+        )
+        val proj = StudioProject(name = "Crop Roundtrip", totalDurationMs = 8_000L, clips = listOf(croppedClip))
+        val restored = ProjectSerializer.fromEntity(ProjectSerializer.toEntity(proj))
+        val rc = restored.clips.first()
+
+        assertEquals(1920, rc.mediaSource?.sourceWidth)
+        assertEquals(1080, rc.mediaSource?.sourceHeight)
+        assertEquals(0.25f, rc.cropConfig.left, 0.001f)
+        assertEquals(0.10f, rc.cropConfig.top, 0.001f)
+        assertEquals(0.75f, rc.cropConfig.right, 0.001f)
+        assertEquals(0.90f, rc.cropConfig.bottom, 0.001f)
+        assertEquals(com.example.domain.model.CropAspectPreset.RATIO_4_5, rc.cropConfig.aspectPreset)
+        assertEquals(false, rc.cropConfig.fillFrame)
+
+        // Fit mode keeps full crop srcRect (960x864) and letterboxes proportionally inside 1000x1000
+        val srcRectFit = android.graphics.Rect()
+        val dstRectFit = android.graphics.RectF()
+        com.example.ui.editor.computeMediaCropRects(
+            srcW = 1920,
+            srcH = 1080,
+            dstW = 1000f,
+            dstH = 1000f,
+            crop = rc.cropConfig,
+            outSrc = srcRectFit,
+            outDst = dstRectFit
+        )
+        assertEquals(480, srcRectFit.left)
+        assertEquals(1440, srcRectFit.right)
+        assertEquals(108, srcRectFit.top)
+        assertEquals(972, srcRectFit.bottom)
+        assertEquals(1000f, dstRectFit.width(), 0.5f)
+        assertEquals(900f, dstRectFit.height(), 1.0f)
+
+        // Fill mode fills full 1000x1000 destination and center-crops width to match 1:1
+        val srcRectFill = android.graphics.Rect()
+        val dstRectFill = android.graphics.RectF()
+        com.example.ui.editor.computeMediaCropRects(
+            srcW = 1920,
+            srcH = 1080,
+            dstW = 1000f,
+            dstH = 1000f,
+            crop = rc.cropConfig.copy(fillFrame = true),
+            outSrc = srcRectFill,
+            outDst = dstRectFill
+        )
+        assertEquals(0f, dstRectFill.left, 0.1f)
+        assertEquals(1000f, dstRectFill.width(), 0.1f)
+        assertEquals(1000f, dstRectFill.height(), 0.1f)
+        assertEquals(srcRectFill.width(), srcRectFill.height())
+
+        // Cropped clip must not bypass software/filtered render via zero-copy passthrough
+        val fastCfg = com.example.domain.engine.export.ExportConfiguration(
+            resolution = com.example.domain.model.PreviewResolution.P1080,
+            fps = com.example.domain.model.ExportFps.FPS30,
+            codec = com.example.domain.engine.export.ExportCodec.H264,
+            quality = com.example.domain.engine.export.ExportQuality.MEDIUM,
+            mode = com.example.domain.engine.export.ExportMode.FAST_EXPORT
+        )
+        assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(proj, fastCfg))
+    }
+
+    @Test
+    fun `video audio extractor handles missing audio track safely and patches wav header on disk`() {
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val res = com.example.domain.engine.VideoAudioExtractor.extractAudioFromSource(
+            context = context,
+            sourceUriOrPath = "/nonexistent/silent_demo.mp4"
+        )
+        assertEquals(com.example.domain.engine.AudioExtractionResult.NoAudioTrack, res)
+
+        val wavTemp = java.io.File(context.cacheDir, "test_patch_hdr.wav")
+        try {
+            wavTemp.writeBytes(com.example.domain.engine.VideoAudioExtractor.buildWavHeader(44100, 2, 0L) + ByteArray(2048))
+            com.example.domain.engine.VideoAudioExtractor.patchWavFileHeader(wavTemp, 44100, 2, 2048L)
+            val bytes = wavTemp.readBytes()
+            val bb = java.nio.ByteBuffer.wrap(bytes).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+            assertEquals(2048 + 36, bb.getInt(4))
+            assertEquals(2048, bb.getInt(40))
+        } finally {
+            wavTemp.delete()
+        }
+    }
+
+    @Test
+    fun `project serializer roundtrips TextLiveEffect and curve-modified clips skip fast passthrough`() {
+        val textClip = TimelineClip(
+            trackType = TrackType.TEXT,
+            title = "Live Headline",
+            startMs = 0L,
+            durationMs = 5000L,
+            textConfig = com.example.domain.model.TextLayerConfig(
+                text = "বড় শিমার হেডলাইন\nদ্বিতীয় লাইন",
+                subtitle = "ডকুমেন্টারি ২০২৬",
+                useGradient = true,
+                gradientStartHex = 0xFFFFF8E1,
+                gradientEndHex = 0xFFFF8F00,
+                karaokeHighlight = true,
+                liveEffect = com.example.domain.model.TextLiveEffect.SHIMMER_SWEEP
+            )
+        )
+        val curveClip = TimelineClip(
+            trackType = TrackType.VIDEO,
+            title = "Curved Video",
+            startMs = 0L,
+            durationMs = 5000L,
+            colorGrade = com.example.domain.model.LumetriColorGrade(
+                redCurve = listOf(0f, 0.35f, 0.65f, 0.85f, 1f),
+                vignette = 0.65f,
+                glow = 0.55f
+            ),
+            mediaSource = com.example.domain.model.MediaSource(uriString = "content://media/video/1", isVideo = true)
+        )
+
+        val proj = StudioProject(name = "Live Text & Curves", clips = listOf(curveClip, textClip))
+        val restored = ProjectSerializer.fromEntity(ProjectSerializer.toEntity(proj))
+        val rText = restored.clips[1].textConfig!!
+        assertEquals(com.example.domain.model.TextLiveEffect.SHIMMER_SWEEP, rText.liveEffect)
+        assertTrue(rText.useGradient)
+        assertTrue(rText.karaokeHighlight)
+
+        val curveOnlyProj = StudioProject(name = "Curve Only", clips = listOf(curveClip))
+        val fastCfg = com.example.domain.engine.export.ExportConfiguration(
+            resolution = com.example.domain.model.PreviewResolution.P1080,
+            fps = com.example.domain.model.ExportFps.FPS30,
+            codec = com.example.domain.engine.export.ExportCodec.H264,
+            quality = com.example.domain.engine.export.ExportQuality.MEDIUM,
+            mode = com.example.domain.engine.export.ExportMode.FAST_EXPORT
+        )
+        assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(curveOnlyProj, fastCfg))
+
+        val context = ApplicationProvider.getApplicationContext<Context>()
+        val renderProj = StudioProject(
+            name = "Render Live Effects",
+            clips = listOf(
+                textClip,
+                textClip.copy(
+                    id = "glitch_clip",
+                    textConfig = textClip.textConfig!!.copy(
+                        karaokeHighlight = false,
+                        liveEffect = com.example.domain.model.TextLiveEffect.GLITCH_RGB
+                    )
+                )
+            )
+        )
+        val bmp = android.graphics.Bitmap.createBitmap(640, 360, android.graphics.Bitmap.Config.ARGB_8888)
+        val canvas = android.graphics.Canvas(bmp)
+        val renderer = com.example.domain.engine.export.ExportFrameRenderer()
+        val memProfile = com.example.domain.engine.export.AdaptiveMemoryManager(
+            context = context,
+            targetWidth = 640,
+            targetHeight = 360,
+            resolution = com.example.domain.model.PreviewResolution.P720
+        ).evaluateProfile()
+        val mediaProvider = com.example.domain.engine.export.MemorySafeMediaFrameProvider(
+            context = context,
+            project = renderProj,
+            targetW = 640,
+            targetH = 360,
+            fastMode = false,
+            memoryProfile = memProfile,
+            drawableResolver = { 0 }
+        )
+        val vignetteOnlyProj = StudioProject(
+            name = "Vignette Only",
+            clips = listOf(curveClip.copy(colorGrade = com.example.domain.model.LumetriColorGrade(vignette = 0.75f)))
+        )
+        assertTrue(!com.example.domain.engine.VideoExportEngine.isPassthroughEligible(vignetteOnlyProj, fastCfg))
+
+        try {
+            com.example.domain.model.TextLiveEffect.entries.forEach { effect ->
+                val effectProj = renderProj.copy(
+                    clips = listOf(
+                        textClip.copy(textConfig = textClip.textConfig!!.copy(liveEffect = effect)),
+                        curveClip.copy(mediaSource = null)
+                    )
+                )
+                renderer.renderProjectFrame(
+                    canvas = canvas,
+                    width = 640,
+                    height = 360,
+                    project = effectProj,
+                    playheadMs = 1500L,
+                    mediaProvider = mediaProvider,
+                    fontCache = emptyMap()
+                )
+            }
+            val shadowDesc = org.robolectric.Shadows.shadowOf(canvas).description
+            assertTrue("Expected ExportFrameRenderer to record draw ops", shadowDesc.isNotBlank())
+        } finally {
+            mediaProvider.release()
+            bmp.recycle()
+        }
+    }
 }
+
+
 
 
 

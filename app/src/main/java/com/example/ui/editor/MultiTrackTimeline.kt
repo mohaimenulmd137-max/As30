@@ -444,6 +444,12 @@ fun MultiTrackTimeline(
                     tag = "clip_pack_gaps",
                     onClick = { onPackTrackGaps(selectedClip.trackType) }
                 )
+                TimelineQuickActionChip(
+                    label = if (isBangla) "ফাঁকা বন্ধ" else "Pack Flush",
+                    tint = EmeraldAudio,
+                    tag = "clip_pack_gaps",
+                    onClick = { onPackTrackGaps(selectedClip.trackType) }
+                )
                 if (!selectedClip.isLocked && (selectedClip.sourceDurationMs == 0L || selectedClip.trackType == TrackType.MUSIC)) {
                     TimelineQuickActionChip(
                         label = if (isBangla) "+১০সে" else "+10s",

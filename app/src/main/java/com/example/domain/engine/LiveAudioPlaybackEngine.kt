@@ -131,6 +131,7 @@ class LiveAudioPlaybackEngine {
         padJob = null
         padGain = 0f
         AudioSynthEngine.stopAllPreviews()
+        AudioSynthEngine.stopAllPreviews()
         slots.values.forEach { slot ->
             runCatching {
                 if (slot.isPrepared && slot.player.isPlaying) {

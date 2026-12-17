@@ -15,6 +15,8 @@ import com.example.domain.model.ClipAnimationProfile
 import com.example.domain.model.ComparisonChartConfig
 import com.example.domain.model.ComparisonGridConfig
 import com.example.domain.model.ComparisonSlot
+import com.example.domain.model.CropAspectPreset
+import com.example.domain.model.CropConfig
 import com.example.domain.model.GeometricShape
 import com.example.domain.model.InvestigativeDocConfig
 import com.example.domain.model.InvestigativeDocStyle
@@ -32,6 +34,7 @@ import com.example.domain.model.SpeedPoint
 import com.example.domain.model.SpeedRampProfile
 import com.example.domain.model.StudioProject
 import com.example.domain.model.TextLayerConfig
+import com.example.domain.model.TextLiveEffect
 import com.example.domain.model.TimelineClip
 import com.example.domain.model.TrackLayerState
 import com.example.domain.model.TrackType
@@ -352,6 +355,14 @@ object ProjectSerializer {
             put("cornerRadiusDp", c.borderConfig.cornerRadiusDp.toDouble())
             put("insetPercent", c.borderConfig.insetPercent.toDouble())
         })
+        put("cropConfig", JSONObject().apply {
+            put("left", c.cropConfig.left.toDouble())
+            put("top", c.cropConfig.top.toDouble())
+            put("right", c.cropConfig.right.toDouble())
+            put("bottom", c.cropConfig.bottom.toDouble())
+            put("aspectPreset", c.cropConfig.aspectPreset.name)
+            put("fillFrame", c.cropConfig.fillFrame)
+        })
         c.textConfig?.let { tc ->
             put("textConfig", JSONObject().apply {
                 put("text", tc.text)
@@ -378,6 +389,7 @@ object ProjectSerializer {
                 put("pillCornerDp", tc.pillCornerDp.toDouble())
                 put("customFontPath", tc.customFontPath ?: "")
                 put("customFontName", tc.customFontName ?: "")
+                put("liveEffect", tc.liveEffect.name)
             })
         }
         c.chartConfig?.let { cc ->
@@ -476,6 +488,8 @@ object ProjectSerializer {
                 put("drawableName", ms.drawableName ?: "")
                 put("isVideo", ms.isVideo)
                 put("label", ms.label)
+                put("sourceWidth", ms.sourceWidth)
+                put("sourceHeight", ms.sourceHeight)
             })
         }
     }
@@ -564,6 +578,18 @@ object ProjectSerializer {
             )
         } else BorderConfig()
 
+        val cr = o.optJSONObject("cropConfig")
+        val cropConfig = if (cr != null) {
+            CropConfig(
+                left = cr.optDouble("left", 0.0).toFloat(),
+                top = cr.optDouble("top", 0.0).toFloat(),
+                right = cr.optDouble("right", 1.0).toFloat(),
+                bottom = cr.optDouble("bottom", 1.0).toFloat(),
+                aspectPreset = CropAspectPreset.entries.firstOrNull { it.name == cr.optString("aspectPreset") } ?: CropAspectPreset.FREE,
+                fillFrame = cr.optBoolean("fillFrame", false)
+            ).normalized()
+        } else CropConfig()
+
         val tc = o.optJSONObject("textConfig")
         val textConfig = if (tc != null) {
             TextLayerConfig(
@@ -590,7 +616,8 @@ object ProjectSerializer {
                 pillColorHex = tc.optLong("pillColorHex", 0xDC0D111C),
                 pillCornerDp = tc.optDouble("pillCornerDp", 10.0).toFloat(),
                 customFontPath = tc.optString("customFontPath").takeIf { it.isNotBlank() },
-                customFontName = tc.optString("customFontName").takeIf { it.isNotBlank() }
+                customFontName = tc.optString("customFontName").takeIf { it.isNotBlank() },
+                liveEffect = TextLiveEffect.entries.firstOrNull { it.name == tc.optString("liveEffect") } ?: TextLiveEffect.NONE
             )
         } else null
 
@@ -718,7 +745,9 @@ object ProjectSerializer {
                 uriString = ms.optString("uriString").takeIf { it.isNotBlank() },
                 drawableName = ms.optString("drawableName").takeIf { it.isNotBlank() },
                 isVideo = ms.optBoolean("isVideo", false),
-                label = ms.optString("label", "Media")
+                label = ms.optString("label", "Media"),
+                sourceWidth = ms.optInt("sourceWidth", 0),
+                sourceHeight = ms.optInt("sourceHeight", 0)
             )
         } else null
 
@@ -759,6 +788,7 @@ object ProjectSerializer {
             speedRamp = speedRamp,
             maskConfig = maskConfig,
             borderConfig = borderConfig,
+            cropConfig = cropConfig,
             blendMode = BlendModeOption.entries.firstOrNull { it.name == o.optString("blendMode") } ?: BlendModeOption.NORMAL,
             textConfig = textConfig,
             chartConfig = chartConfig,

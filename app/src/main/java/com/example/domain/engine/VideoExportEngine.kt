@@ -464,7 +464,14 @@ object VideoExportEngine {
                                     it.trackType == TrackType.ADJUSTMENT && !it.isHidden && it.isActiveAt(playheadMs, project.totalDurationMs)
                                 }
                                 val mergedGrade = if (hasAdj) ColorGradingEngine.mergeAdjustmentGrades(gpuClip.colorGrade, activeAdj) else gpuClip.colorGrade
-                                val vig = if (hasAdj) activeAdj.vignette else 0.12f
+                                val vig = maxOf(
+                                    if (hasAdj) activeAdj.vignette else 0.12f,
+                                    gpuClip.colorGrade.vignette
+                                )
+                                val glow = maxOf(
+                                    if (hasAdj) activeAdj.glow else 0f,
+                                    gpuClip.colorGrade.glow
+                                )
 
                                 val activeShake = project.clips.firstOrNull {
                                     it.trackType == TrackType.VFX && !it.isHidden && (layerStateMap[TrackType.VFX]?.isVisible != false) &&
@@ -505,6 +512,7 @@ object VideoExportEngine {
                                     anchorY = xform.anchorY,
                                     mergedGrade = mergedGrade,
                                     vignetteStrength = vig,
+                                    glowStrength = glow,
                                     overlayBitmap = if (hasOverlay) glOverlayBmp else null,
                                     ptsNs = framePtsUs * 1000L
                                 )
@@ -871,16 +879,10 @@ object VideoExportEngine {
                 !it.mediaSource.uriString.isNullOrBlank()
         }
         if (videoClips.isEmpty()) return false
-        val enclosedStyles = setOf(
-            BorderShapeStyle.ROUNDED_CINEMA,
-            BorderShapeStyle.CHAMFERED_OCTAGON,
-            BorderShapeStyle.DIAMOND_FRAME,
-            BorderShapeStyle.HEXAGON_FRAME,
-            BorderShapeStyle.CIRCLE_PORTRAIT
-        )
         for (c in videoClips) {
             if (c.maskConfig.shape != MaskShape.NONE) return false
-            if (c.borderConfig.style in enclosedStyles) return false
+            if (c.borderConfig.style != BorderShapeStyle.NONE) return false
+            if (c.cropConfig.isActive) return false
             if (c.blendMode != BlendModeOption.NORMAL) return false
             if (c.colorGrade.blurRadius > 1.2f || c.animationProfile.blurRadius > 1.2f) return false
             if (abs(c.animationProfile.perspective) > 0.2f || abs(c.animationProfile.skewX) > 0.2f || abs(c.animationProfile.skewY) > 0.2f) return false
@@ -957,9 +959,25 @@ object VideoExportEngine {
             if (clip.vfxConfig != null && clip.vfxConfig.effectType != VfxEffectType.NONE) return false
             if (clip.transitionIn != TransitionType.NONE || clip.transitionOut != TransitionType.NONE) return false
             if (clip.borderConfig.style != BorderShapeStyle.NONE) return false
+            if (clip.cropConfig.isActive) return false
             if (clip.maskConfig.shape != MaskShape.NONE) return false
             if (clip.blendMode != BlendModeOption.NORMAL) return false
-            if (clip.colorGrade.chromaKeyEnabled || clip.colorGrade.brightness != 0f || clip.colorGrade.contrast != 1f || clip.colorGrade.saturation != 1f || clip.colorGrade.temperature != 0f || clip.colorGrade.glow > 0.01f || clip.colorGrade.blurRadius > 0.01f) return false
+            val grade = clip.colorGrade
+            val identityCurve = listOf(0f, 0.25f, 0.5f, 0.75f, 1f)
+            val hasCustomCurves = grade.masterCurve != identityCurve ||
+                grade.redCurve != identityCurve ||
+                grade.greenCurve != identityCurve ||
+                grade.blueCurve != identityCurve
+            if (grade.chromaKeyEnabled ||
+                abs(grade.brightness) > 0.005f ||
+                abs(grade.contrast - 1f) > 0.01f ||
+                abs(grade.saturation - 1f) > 0.01f ||
+                abs(grade.temperature) > 0.005f ||
+                grade.glow > 0.01f ||
+                grade.blurRadius > 0.01f ||
+                abs(grade.vignette - 0.12f) > 0.02f ||
+                hasCustomCurves
+            ) return false
             if (clip.speedRamp.points.any { abs(it.speed - 1.0f) > 0.02f }) return false
             if (clip.audioConfig.isMuted || abs(clip.audioConfig.volume - 1.0f) > 0.05f) return false
             if (clip.lockedSfxId != null || clip.keyframes.isNotEmpty()) return false

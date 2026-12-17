@@ -1,6 +1,7 @@
 package com.example.domain.engine
 
 import android.content.Context
+import android.graphics.BitmapFactory
 import android.media.MediaExtractor
 import android.media.MediaFormat
 import android.media.MediaMetadataRetriever
@@ -29,10 +30,18 @@ object MediaProbeHelper {
     ): ProbedMediaInfo {
         val mime = runCatching { context.contentResolver.getType(uri) }.getOrNull()
         if (mime?.startsWith("image/") == true && hintIsVideo != true) {
+            val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+            runCatching {
+                context.contentResolver.openInputStream(uri)?.use { stream ->
+                    BitmapFactory.decodeStream(stream, null, bounds)
+                }
+            }
             return ProbedMediaInfo(
                 durationMs = fallbackDurationMs.coerceIn(500L, MAX_TIMELINE_DURATION_MS),
                 isVideo = false,
                 hasAudio = false,
+                width = bounds.outWidth.coerceAtLeast(0),
+                height = bounds.outHeight.coerceAtLeast(0),
                 mimeType = mime
             )
         }
@@ -93,6 +102,12 @@ object MediaProbeHelper {
                 }
                 if (height <= 0) {
                     height = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_HEIGHT)?.toIntOrNull() ?: 0
+                }
+                val rot = mmr.extractMetadata(MediaMetadataRetriever.METADATA_KEY_VIDEO_ROTATION)?.toIntOrNull() ?: 0
+                if (rot == 90 || rot == 270) {
+                    val tmp = width
+                    width = height
+                    height = tmp
                 }
             }
         } catch (_: Throwable) {

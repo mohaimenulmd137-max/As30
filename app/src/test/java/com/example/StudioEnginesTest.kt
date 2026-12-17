@@ -907,4 +907,89 @@ class StudioEnginesTest {
         }
         assertTrue("Expected noise expander + HPF to attenuate constant sub-threshold floor, got $rumbleOutPeak", rumbleOutPeak < 0.001f)
     }
+
+    @Test
+    fun `crop config normalization and aspect preset locking maintain valid bounds and exact ratios`() {
+        val raw = com.example.domain.model.CropConfig(left = 0.9f, top = 0.85f, right = 0.2f, bottom = 0.3f)
+        val norm = raw.normalized()
+        assertTrue(norm.left in 0f..0.95f)
+        assertTrue(norm.right - norm.left >= 0.049f)
+        assertTrue(norm.bottom - norm.top >= 0.049f)
+        assertTrue(norm.isActive)
+
+        val sqFromWide = com.example.ui.editor.applyAspectPresetToCrop(
+            current = com.example.domain.model.CropConfig(),
+            preset = com.example.domain.model.CropAspectPreset.RATIO_1_1,
+            sourceImageAspect = 16f / 9f
+        )
+        val outAspectSq = ((sqFromWide.right - sqFromWide.left) * (16f / 9f)) / (sqFromWide.bottom - sqFromWide.top)
+        assertEquals(1.0f, outAspectSq, 0.02f)
+
+        val portraitFromWide = com.example.ui.editor.applyAspectPresetToCrop(
+            current = com.example.domain.model.CropConfig(),
+            preset = com.example.domain.model.CropAspectPreset.RATIO_9_16,
+            sourceImageAspect = 16f / 9f
+        )
+        val outAspectPortrait = ((portraitFromWide.right - portraitFromWide.left) * (16f / 9f)) / (portraitFromWide.bottom - portraitFromWide.top)
+        assertEquals(9f / 16f, outAspectPortrait, 0.02f)
+    }
+
+    @Test
+    fun `video audio extractor builds valid 44-byte RIFF WAVE header and converts float PCM to 16-bit stereo`() {
+        val hdr = com.example.domain.engine.VideoAudioExtractor.buildWavHeader(
+            sampleRate = 48000,
+            channels = 2,
+            dataBytes = 1024L
+        )
+        assertEquals(44, hdr.size)
+        assertEquals("RIFF", String(hdr, 0, 4, Charsets.US_ASCII))
+        assertEquals("WAVE", String(hdr, 8, 4, Charsets.US_ASCII))
+        assertEquals("fmt ", String(hdr, 12, 4, Charsets.US_ASCII))
+        assertEquals("data", String(hdr, 36, 4, Charsets.US_ASCII))
+        val bb = java.nio.ByteBuffer.wrap(hdr).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertEquals(1024 + 36, bb.getInt(4))
+        assertEquals(48000, bb.getInt(24))
+        assertEquals(1024, bb.getInt(40))
+
+        // Verify float32 stereo -> int16 stereo conversion
+        val floatBuf = java.nio.ByteBuffer.allocate(16).order(java.nio.ByteOrder.LITTLE_ENDIAN).apply {
+            putFloat(0.5f)
+            putFloat(-0.5f)
+            putFloat(1.0f)
+            putFloat(-1.0f)
+            flip()
+        }
+        val pcm16 = com.example.domain.engine.VideoAudioExtractor.convertDecodedPcmToStereoOrMono16Bit(
+            buffer = floatBuf,
+            byteCount = 16,
+            sourceChannels = 2,
+            pcmEncoding = 4 // AudioFormat.ENCODING_PCM_FLOAT
+        )
+        assertEquals(8, pcm16.size)
+        val outShorts = java.nio.ByteBuffer.wrap(pcm16).order(java.nio.ByteOrder.LITTLE_ENDIAN)
+        assertTrue(outShorts.getShort(0) in 16000..16500)
+        assertTrue(outShorts.getShort(2) in -16500..-16000)
+        assertEquals(32767.toShort(), outShorts.getShort(4))
+        assertEquals((-32767).toShort(), outShorts.getShort(6))
+    }
+
+    @Test
+    fun `text style catalog provides 34 plus styles and propagates TextLiveEffect`() {
+        assertTrue("Expected at least 34 text style presets", PresetCatalog.textStylePresets.size >= 34)
+        val shimmer = PresetCatalog.textStylePresets.first { it.id == "style_mega_gold_shimmer" }
+        assertEquals(com.example.domain.model.TextLiveEffect.SHIMMER_SWEEP, shimmer.liveEffect)
+        val glitch = PresetCatalog.textStylePresets.first { it.id == "style_cyber_glitch_rgb" }
+        assertEquals(com.example.domain.model.TextLiveEffect.GLITCH_RGB, glitch.liveEffect)
+
+        val base = com.example.domain.model.TextLayerConfig(
+            text = "বড় হেডলাইন",
+            customFontPath = "/tmp/bangla_custom.ttf"
+        )
+        val applied = PresetCatalog.applyTextStylePreset(base, shimmer)
+        assertEquals(com.example.domain.model.TextLiveEffect.SHIMMER_SWEEP, applied.liveEffect)
+        assertEquals("/tmp/bangla_custom.ttf", applied.customFontPath)
+        assertTrue(applied.useGradient)
+    }
 }
+
+

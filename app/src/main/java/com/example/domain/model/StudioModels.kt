@@ -180,6 +180,36 @@ data class BorderConfig(
     val insetPercent: Float = 0.03f
 )
 
+enum class CropAspectPreset(val labelBn: String, val labelEn: String, val aspectRatio: Float?) {
+    FREE("ফ্রি ক্রপ", "Free", null),
+    RATIO_16_9("16:9", "16:9", 16f / 9f),
+    RATIO_9_16("9:16", "9:16", 9f / 16f),
+    RATIO_1_1("1:1", "1:1", 1f),
+    RATIO_4_5("4:5", "4:5", 4f / 5f),
+    RATIO_4_3("4:3", "4:3", 4f / 3f),
+    RATIO_21_9("21:9", "21:9", 21f / 9f)
+}
+
+data class CropConfig(
+    val left: Float = 0f,
+    val top: Float = 0f,
+    val right: Float = 1f,
+    val bottom: Float = 1f,
+    val aspectPreset: CropAspectPreset = CropAspectPreset.FREE,
+    val fillFrame: Boolean = false
+) {
+    val isActive: Boolean
+        get() = left > 0.002f || top > 0.002f || right < 0.998f || bottom < 0.998f
+
+    fun normalized(): CropConfig {
+        val l = left.coerceIn(0f, 0.90f)
+        val t = top.coerceIn(0f, 0.90f)
+        val r = right.coerceIn((l + 0.10f).coerceAtMost(1f), 1f)
+        val b = bottom.coerceIn((t + 0.10f).coerceAtMost(1f), 1f)
+        return copy(left = l, top = t, right = r, bottom = b)
+    }
+}
+
 enum class SfxCategory(val label: String) {
     WHOOSH("Whoosh"),
     POP("Pop & UI"),
@@ -688,6 +718,17 @@ enum class StudioTextAlign(val labelBn: String, val labelEn: String) {
     RIGHT("ডানে", "Right")
 }
 
+enum class TextLiveEffect(val labelBn: String, val labelEn: String) {
+    NONE("সাধারণ", "Static"),
+    SHIMMER_SWEEP("সোনা শিমার", "Gold Shimmer"),
+    NEON_FLICKER("নিয়ন ফ্লিকার", "Neon Flicker"),
+    GLITCH_RGB("RGB গ্লিচ", "RGB Glitch"),
+    WAVE_BOUNCE("ওয়েভ বাউন্স", "Wave Bounce"),
+    TYPEWRITER_CURSOR("টাইপরাইটার", "Typewriter"),
+    SHADOW_3D_POP("৩ডি পপ", "3D Pop"),
+    PULSE_GLOW("পালস গ্লো", "Pulse Glow")
+}
+
 data class TextStylePreset(
     val id: String,
     val nameBn: String,
@@ -705,7 +746,8 @@ data class TextStylePreset(
     val letterSpacingSp: Float = 0f,
     val backgroundPill: Boolean = false,
     val pillColorHex: Long = 0xDC0D111C,
-    val lowerThirdTemplate: LowerThirdTemplate = LowerThirdTemplate.NONE
+    val lowerThirdTemplate: LowerThirdTemplate = LowerThirdTemplate.NONE,
+    val liveEffect: TextLiveEffect = TextLiveEffect.NONE
 )
 
 data class TextLayerConfig(
@@ -732,7 +774,8 @@ data class TextLayerConfig(
     val pillColorHex: Long = 0xDC0D111C,
     val pillCornerDp: Float = 10f,
     val customFontPath: String? = null,
-    val customFontName: String? = null
+    val customFontName: String? = null,
+    val liveEffect: TextLiveEffect = TextLiveEffect.NONE
 )
 
 data class AudioConfig(
@@ -753,7 +796,9 @@ data class MediaSource(
     val uriString: String? = null,
     val drawableName: String? = null,
     val isVideo: Boolean = false,
-    val label: String = "Media Clip"
+    val label: String = "Media Clip",
+    val sourceWidth: Int = 0,
+    val sourceHeight: Int = 0
 )
 
 data class TimelineClip(
@@ -788,6 +833,7 @@ data class TimelineClip(
     val speedRamp: SpeedRampProfile = SpeedRampProfile(),
     val maskConfig: MaskConfig = MaskConfig(),
     val borderConfig: BorderConfig = BorderConfig(),
+    val cropConfig: CropConfig = CropConfig(),
     val blendMode: BlendModeOption = BlendModeOption.NORMAL,
     val textConfig: TextLayerConfig? = null,
     val chartConfig: ComparisonChartConfig? = null,

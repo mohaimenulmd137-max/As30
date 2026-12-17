@@ -14,6 +14,8 @@ import com.example.domain.engine.ExportResult
 import com.example.domain.engine.LiveAudioPlaybackEngine
 import com.example.domain.engine.MediaProbeHelper
 import com.example.domain.engine.SpeedRampEngine
+import com.example.domain.engine.VideoAudioExtractor
+import com.example.domain.engine.AudioExtractionResult
 import com.example.domain.engine.VideoExportEngine
 import com.example.domain.engine.VoiceoverRecorder
 import com.example.domain.model.AspectRatioPreset
@@ -119,6 +121,12 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
 
     private val _canRedo = MutableStateFlow(false)
     val canRedo: StateFlow<Boolean> = _canRedo.asStateFlow()
+
+    private val _isExtractingAudio = MutableStateFlow(false)
+    val isExtractingAudio: StateFlow<Boolean> = _isExtractingAudio.asStateFlow()
+
+    private val _audioStatusMessage = MutableStateFlow<String?>(null)
+    val audioStatusMessage: StateFlow<String?> = _audioStatusMessage.asStateFlow()
 
     val exportState: StateFlow<ExportUiState> = ExportCoordinator.state
         .map { coord ->
@@ -700,7 +708,13 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 fadeInMs = 50L,
                 fadeOutMs = 120L
             ),
-            mediaSource = MediaSource(uriString = uri.toString(), isVideo = isVideo, label = resolvedLabel)
+            mediaSource = MediaSource(
+                uriString = uri.toString(),
+                isVideo = isVideo,
+                label = resolvedLabel,
+                sourceWidth = probed.width,
+                sourceHeight = probed.height
+            )
         )
         commitProject(proj.copy(clips = proj.clips + clip))
         return clip
@@ -1191,6 +1205,224 @@ class EditorViewModel(application: Application) : AndroidViewModel(application) 
                 )
             }
         }
+    }
+
+    fun dismissAudioStatusMessage() {
+        _audioStatusMessage.value = null
+    }
+
+    fun importAudioOrExtractFromVideo(uri: Uri, forceExtractAsVideo: Boolean = false) {
+        viewModelScope.launch {
+            _isExtractingAudio.value = true
+            try {
+                val app = getApplication<Application>()
+                val summary = withContext(Dispatchers.IO) {
+                    VideoAudioExtractor.inspectUriTracks(app, uri.toString())
+                }
+                if (!summary.hasAudio) {
+                    _audioStatusMessage.value = if (isBanglaUi.value) {
+                        "এই ফাইলে কোনো অডিও ট্র্যাক নেই"
+                    } else {
+                        "No audio track found in this file"
+                    }
+                    return@launch
+                }
+
+                if (summary.hasVideo || forceExtractAsVideo) {
+                    val result = withContext(Dispatchers.IO) {
+                        VideoAudioExtractor.extractAudioFromSource(app, uri.toString())
+                    }
+                    when (result) {
+                        is AudioExtractionResult.Success -> {
+                            insertExtractedAudioClip(
+                                audioPath = result.outputFilePath,
+                                label = result.displayLabel,
+                                durationMs = result.durationMs
+                            )
+                            _audioStatusMessage.value = if (isBanglaUi.value) {
+                                "ভিডিও থেকে অডিও আলাদা করে যুক্ত হয়েছে"
+                            } else {
+                                "Audio extracted from video"
+                            }
+                        }
+                        AudioExtractionResult.NoAudioTrack -> {
+                            _audioStatusMessage.value = if (isBanglaUi.value) {
+                                "এই ভিডিওতে কোনো অডিও ট্র্যাক নেই"
+                            } else {
+                                "Selected video has no audio track"
+                            }
+                        }
+                        is AudioExtractionResult.Error -> {
+                            _audioStatusMessage.value = result.reason
+                        }
+                    }
+                } else {
+                    val fileLabel = withContext(Dispatchers.IO) {
+                        VideoAudioExtractor.resolveDisplayName(app, uri)
+                            ?.substringBeforeLast('.')
+                            ?.takeIf { it.isNotBlank() }
+                    } ?: "ব্যাকগ্রাউন্ড মিউজিক"
+                    addAudioClip(uri, fileLabel, isVoiceover = false, durationMs = summary.durationMs)
+                    _audioStatusMessage.value = if (isBanglaUi.value) {
+                        "অডিও ফাইল যুক্ত হয়েছে"
+                    } else {
+                        "Audio file added"
+                    }
+                }
+            } finally {
+                _isExtractingAudio.value = false
+            }
+        }
+    }
+
+    fun extractAudioFromTimelineVideoClip(videoClipId: String) {
+        val snapshotProj = _project.value ?: return
+        val sourceClip = snapshotProj.clips.firstOrNull { it.id == videoClipId } ?: return
+        val mediaSrc = sourceClip.mediaSource ?: return
+        val uriStr = mediaSrc.uriString?.takeIf { it.isNotBlank() } ?: return
+        if (!mediaSrc.isVideo) return
+
+        viewModelScope.launch {
+            _isExtractingAudio.value = true
+            try {
+                val app = getApplication<Application>()
+                val result = withContext(Dispatchers.IO) {
+                    VideoAudioExtractor.extractAudioFromSource(
+                        context = app,
+                        sourceUriOrPath = uriStr,
+                        customLabel = "${sourceClip.title.take(18)} (অডিও)"
+                    )
+                }
+                when (result) {
+                    is AudioExtractionResult.Success -> {
+                        var createdClipId: String? = null
+                        mediaInsertMutex.withLock {
+                            val latestProj = _project.value ?: return@withLock
+                            val latestVideo = latestProj.clips.firstOrNull { it.id == videoClipId } ?: sourceClip
+                            val safeSrcDur = result.durationMs.coerceIn(500L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+                            val safeTrim = latestVideo.trimStartMs.coerceIn(0L, (safeSrcDur - 200L).coerceAtLeast(0L))
+                            val targetLane = findNonOverlappingAudioLane(
+                                clips = latestProj.clips,
+                                startMs = latestVideo.startMs,
+                                durationMs = latestVideo.durationMs
+                            )
+                            val extractedClip = TimelineClip(
+                                trackType = TrackType.MUSIC,
+                                laneIndex = targetLane,
+                                title = result.displayLabel,
+                                startMs = latestVideo.startMs,
+                                durationMs = latestVideo.durationMs,
+                                sourceDurationMs = safeSrcDur,
+                                trimStartMs = safeTrim,
+                                playbackSpeed = latestVideo.playbackSpeed,
+                                speedRamp = latestVideo.speedRamp,
+                                audioConfig = AudioConfig(
+                                    volume = latestVideo.audioConfig.volume.coerceIn(0.1f, 1.5f),
+                                    fadeInMs = latestVideo.audioConfig.fadeInMs,
+                                    fadeOutMs = latestVideo.audioConfig.fadeOutMs,
+                                    autoDuckingEnabled = false,
+                                    audioPath = result.outputFilePath,
+                                    waveformSeed = (System.currentTimeMillis() % 97).toInt()
+                                )
+                            )
+                            val updatedClips = latestProj.clips.map { c ->
+                                if (c.id == videoClipId) c.copy(audioConfig = c.audioConfig.copy(isMuted = true)) else c
+                            } + extractedClip
+                            commitProject(latestProj.copy(clips = updatedClips))
+                            createdClipId = extractedClip.id
+                        }
+                        createdClipId?.let { newId ->
+                            _selectedClipId.value = newId
+                        }
+                        _project.value?.let { updatedProj ->
+                            liveAudioEngine.syncToPlayhead(
+                                context = app,
+                                project = updatedProj,
+                                playheadMs = _playheadMs.value,
+                                isPlaying = _isPlaying.value,
+                                forceSeek = true
+                            )
+                        }
+                        _audioStatusMessage.value = if (isBanglaUi.value) {
+                            "ভিডিওর অডিও আলাদা করা হয়েছে এবং মূল ভিডিও মিউট হয়েছে"
+                        } else {
+                            "Audio extracted to timeline & video muted"
+                        }
+                    }
+                    AudioExtractionResult.NoAudioTrack -> {
+                        _audioStatusMessage.value = if (isBanglaUi.value) {
+                            "এই ভিডিও ক্লিপে কোনো অডিও ট্র্যাক নেই"
+                        } else {
+                            "No audio track in this video clip"
+                        }
+                    }
+                    is AudioExtractionResult.Error -> {
+                        _audioStatusMessage.value = result.reason
+                    }
+                }
+            } finally {
+                _isExtractingAudio.value = false
+            }
+        }
+    }
+
+    private suspend fun insertExtractedAudioClip(
+        audioPath: String,
+        label: String,
+        durationMs: Long
+    ) {
+        var newId: String? = null
+        mediaInsertMutex.withLock {
+            val proj = _project.value ?: return@withLock
+            val safeDur = durationMs.coerceIn(500L, MediaProbeHelper.MAX_TIMELINE_DURATION_MS)
+            val startAt = resolveSequentialStartAt(proj.clips, TrackType.MUSIC, _playheadMs.value, safeDur, laneIndex = 0)
+            val clip = TimelineClip(
+                trackType = TrackType.MUSIC,
+                laneIndex = 0,
+                title = label,
+                startMs = startAt,
+                durationMs = safeDur,
+                sourceDurationMs = safeDur,
+                trimStartMs = 0L,
+                playbackSpeed = 1.0f,
+                audioConfig = AudioConfig(
+                    volume = 0.90f,
+                    fadeInMs = 80L,
+                    fadeOutMs = 150L,
+                    autoDuckingEnabled = false,
+                    audioPath = audioPath,
+                    waveformSeed = (System.currentTimeMillis() % 97).toInt()
+                )
+            )
+            commitProject(proj.copy(clips = proj.clips + clip))
+            newId = clip.id
+        }
+        newId?.let { _selectedClipId.value = it }
+        _project.value?.let { updatedProj ->
+            liveAudioEngine.syncToPlayhead(
+                context = getApplication(),
+                project = updatedProj,
+                playheadMs = _playheadMs.value,
+                isPlaying = _isPlaying.value,
+                forceSeek = true
+            )
+        }
+    }
+
+    private fun findNonOverlappingAudioLane(
+        clips: List<TimelineClip>,
+        startMs: Long,
+        durationMs: Long
+    ): Int {
+        val endMs = startMs + durationMs.coerceAtLeast(1L)
+        for (lane in 0..5) {
+            val conflict = clips.any { c ->
+                c.trackType == TrackType.MUSIC && c.laneIndex == lane &&
+                    startMs < c.endMs && endMs > c.startMs
+            }
+            if (!conflict) return lane
+        }
+        return 0
     }
 
     fun resyncAllMediaDurations() {

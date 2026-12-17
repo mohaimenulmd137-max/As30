@@ -18,8 +18,12 @@ import android.graphics.RectF
 import android.graphics.Shader
 import android.graphics.Typeface
 import android.text.Layout
+import android.text.SpannableString
+import android.text.Spanned
 import android.text.StaticLayout
 import android.text.TextPaint
+import android.text.style.ForegroundColorSpan
+import android.text.style.StyleSpan
 import com.example.domain.engine.ColorGradingEngine
 import com.example.domain.engine.EvaluatedTransform
 import com.example.domain.engine.KeyframeInterpolator
@@ -28,12 +32,14 @@ import com.example.domain.map.UniversalMapRenderer
 import com.example.domain.model.BlendModeOption
 import com.example.domain.model.BorderConfig
 import com.example.domain.model.BorderShapeStyle
+import com.example.domain.model.CropConfig
 import com.example.domain.model.LowerThirdTemplate
 import com.example.domain.model.LumetriColorGrade
 import com.example.domain.model.MaskShape
 import com.example.domain.model.StudioFontOption
 import com.example.domain.model.StudioProject
 import com.example.domain.model.StudioTextAlign
+import com.example.domain.model.TextLiveEffect
 import com.example.domain.model.TimelineClip
 import com.example.domain.model.TrackType
 import com.example.domain.model.VfxConfig
@@ -116,6 +122,7 @@ class ExportFrameRenderer {
         val gpuClip = project.clips.firstOrNull { it.id == gpuVideoClipId }
         val gpuClipHasExtraOverlays = gpuClip != null && (
             gpuClip.borderConfig.style != BorderShapeStyle.NONE ||
+                gpuClip.cropConfig.isActive ||
                 gpuClip.textConfig != null ||
                 gpuClip.chartConfig != null ||
                 gpuClip.mapConfig != null ||
@@ -289,24 +296,37 @@ class ExportFrameRenderer {
                 }
             }
 
+            val activeCrop = clip.cropConfig.normalized()
+            val frameBoundsRect = if (mediaBmp != null && !mediaBmp.isRecycled && activeCrop.isActive && !activeCrop.fillFrame) {
+                computeCroppedFrameBoundsRect(
+                    srcW = mediaBmp.width,
+                    srcH = mediaBmp.height,
+                    canvasW = width,
+                    canvasH = height,
+                    crop = activeCrop
+                )
+            } else {
+                RectF(-width / 2f, -height / 2f, width / 2f, height / 2f)
+            }
+
             canvas.save()
-            clipBorderShapeIfEnclosed(canvas, clip.borderConfig, width, height)
+            clipBorderShapeIfActive(canvas, clip.borderConfig, frameBoundsRect, width / 380f)
 
             mediaBmp?.takeIf { !it.isRecycled }?.let { bmp ->
                 val effBlur = maxOf(
                     if (clip.trackType == TrackType.VIDEO) mergedGrade.blurRadius else 0f,
                     xform.blurRadius
                 )
-                scratchDestRect.set(-width / 2f, -height / 2f, width / 2f, height / 2f)
+                scratchDestRect.set(frameBoundsRect)
                 if (effBlur > 1.2f) {
                     val downFactor = (1f / (1f + effBlur * 0.45f)).coerceIn(0.06f, 0.7f)
                     val proxy = mediaProvider.buildBlurProxy(bmp, downFactor)
                     if (!proxy.isRecycled) {
-                        computeCenterCropSrcRect(proxy.width, proxy.height, width, height, scratchSrcRect)
+                        computeExportCropSrcRect(proxy.width, proxy.height, frameBoundsRect.width(), frameBoundsRect.height(), activeCrop, scratchSrcRect)
                         canvas.drawBitmap(proxy, scratchSrcRect, scratchDestRect, mediaPaint)
                     }
                 } else {
-                    computeCenterCropSrcRect(bmp.width, bmp.height, width, height, scratchSrcRect)
+                    computeExportCropSrcRect(bmp.width, bmp.height, frameBoundsRect.width(), frameBoundsRect.height(), activeCrop, scratchSrcRect)
                     canvas.drawBitmap(bmp, scratchSrcRect, scratchDestRect, mediaPaint)
                 }
             }
@@ -343,7 +363,7 @@ class ExportFrameRenderer {
             canvas.restore()
 
             if (clip.borderConfig.style != BorderShapeStyle.NONE) {
-                drawBorderOverlay(canvas, clip.borderConfig, width, height, effOpacity)
+                drawBorderOverlay(canvas, clip.borderConfig, frameBoundsRect, width / 380f, effOpacity)
             }
 
             if (xform.glowBoost > 0.05f) {
@@ -392,7 +412,29 @@ class ExportFrameRenderer {
         }
 
         if (includeVignette) {
-            val vig = if (hasAdj) activeAdj.vignette else 0.12f
+            val activeVideoGrade = visualClips.firstOrNull { it.trackType == TrackType.VIDEO }?.colorGrade
+            val glow = maxOf(
+                if (hasAdj) activeAdj.glow else 0f,
+                activeVideoGrade?.glow ?: 0f
+            )
+            if (glow > 0.02f) {
+                val glowAlpha = (glow * 0.22f * 255f).toInt().coerceIn(0, 180)
+                val glowPaint = Paint(Paint.ANTI_ALIAS_FLAG).apply {
+                    shader = RadialGradient(
+                        width / 2f, height / 2f, maxOf(width, height) * 0.65f,
+                        intArrayOf((glowAlpha shl 24) or 0x00FFFFFF, 0x00FFFFFF),
+                        null,
+                        Shader.TileMode.CLAMP
+                    )
+                    xfermode = PorterDuffXfermode(PorterDuff.Mode.SCREEN)
+                }
+                canvas.drawRect(0f, 0f, width.toFloat(), height.toFloat(), glowPaint)
+            }
+
+            val vig = maxOf(
+                if (hasAdj) activeAdj.vignette else 0.12f,
+                activeVideoGrade?.vignette ?: 0f
+            )
             if (vig > 0.02f) {
                 val vigPaint = Paint().apply {
                     shader = RadialGradient(
@@ -407,39 +449,93 @@ class ExportFrameRenderer {
         }
     }
 
-    private fun computeCenterCropSrcRect(srcW: Int, srcH: Int, dstW: Int, dstH: Int, out: Rect) {
-        if (srcW <= 0 || srcH <= 0 || dstW <= 0 || dstH <= 0) {
+    private fun computeCroppedFrameBoundsRect(
+        srcW: Int,
+        srcH: Int,
+        canvasW: Int,
+        canvasH: Int,
+        crop: CropConfig
+    ): RectF {
+        if (!crop.isActive || crop.fillFrame || srcW <= 0 || srcH <= 0) {
+            return RectF(-canvasW / 2f, -canvasH / 2f, canvasW / 2f, canvasH / 2f)
+        }
+        val c = crop.normalized()
+        val cropW = ((c.right - c.left) * srcW).coerceAtLeast(2f)
+        val cropH = ((c.bottom - c.top) * srcH).coerceAtLeast(2f)
+        val scale = minOf(canvasW.toFloat() / cropW, canvasH.toFloat() / cropH)
+        val dw = cropW * scale
+        val dh = cropH * scale
+        return RectF(-dw / 2f, -dh / 2f, dw / 2f, dh / 2f)
+    }
+
+    private fun computeExportCropSrcRect(
+        srcW: Int,
+        srcH: Int,
+        dstW: Float,
+        dstH: Float,
+        crop: CropConfig,
+        out: Rect
+    ) {
+        if (srcW <= 0 || srcH <= 0 || dstW <= 0f || dstH <= 0f) {
             out.set(0, 0, srcW.coerceAtLeast(1), srcH.coerceAtLeast(1))
             return
         }
-        val srcAspect = srcW.toFloat() / srcH.toFloat()
-        val dstAspect = dstW.toFloat() / dstH.toFloat()
-        if (srcAspect > dstAspect) {
-            val cropW = (srcH * dstAspect).roundToInt().coerceIn(1, srcW)
-            val left = (srcW - cropW) / 2
-            out.set(left, 0, left + cropW, srcH)
+        val c = crop.normalized()
+        val cl = (srcW * c.left).roundToInt().coerceIn(0, (srcW - 2).coerceAtLeast(0))
+        val ct = (srcH * c.top).roundToInt().coerceIn(0, (srcH - 2).coerceAtLeast(0))
+        val cr = (srcW * c.right).roundToInt().coerceIn((cl + 2).coerceAtMost(srcW), srcW)
+        val cb = (srcH * c.bottom).roundToInt().coerceIn((ct + 2).coerceAtMost(srcH), srcH)
+        val cropW = (cr - cl).coerceAtLeast(1)
+        val cropH = (cb - ct).coerceAtLeast(1)
+        if (!c.isActive || c.fillFrame) {
+            val srcAspect = cropW.toFloat() / cropH.toFloat()
+            val dstAspect = dstW / dstH
+            if (srcAspect > dstAspect) {
+                val fitW = (cropH * dstAspect).roundToInt().coerceIn(1, cropW)
+                val left = cl + (cropW - fitW) / 2
+                out.set(left, ct, left + fitW, cb)
+            } else {
+                val fitH = (cropW / dstAspect).roundToInt().coerceIn(1, cropH)
+                val top = ct + (cropH - fitH) / 2
+                out.set(cl, top, cr, top + fitH)
+            }
         } else {
-            val cropH = (srcW / dstAspect).roundToInt().coerceIn(1, srcH)
-            val top = (srcH - cropH) / 2
-            out.set(0, top, srcW, top + cropH)
+            out.set(cl, ct, cr, cb)
         }
     }
 
-    private fun buildBorderRect(border: BorderConfig, width: Int, height: Int): RectF {
-        val insetX = width * border.insetPercent.coerceIn(0f, 0.25f)
-        val insetY = height * border.insetPercent.coerceIn(0f, 0.25f)
-        return RectF(-width / 2f + insetX, -height / 2f + insetY, width / 2f - insetX, height / 2f - insetY)
+    private fun buildBorderRect(border: BorderConfig, bounds: RectF, scaleFactor: Float): RectF {
+        val strokePx = border.thicknessDp.coerceIn(1f, 24f) * scaleFactor
+        val minPad = if (border.style == BorderShapeStyle.NONE) 0f else strokePx * 0.5f
+        val inset = border.insetPercent.coerceIn(0f, 0.25f)
+        val insetX = maxOf(bounds.width() * inset, minPad).coerceAtMost(bounds.width() * 0.38f)
+        val insetY = maxOf(bounds.height() * inset, minPad).coerceAtMost(bounds.height() * 0.38f)
+        return RectF(
+            bounds.left + insetX,
+            bounds.top + insetY,
+            (bounds.right - insetX).coerceAtLeast(bounds.left + insetX + 2f),
+            (bounds.bottom - insetY).coerceAtLeast(bounds.top + insetY + 2f)
+        )
     }
 
-    private fun buildBorderPolygonPath(style: BorderShapeStyle, rect: RectF, scaleFactor: Float): Path {
+    private fun buildBorderPolygonPath(border: BorderConfig, rect: RectF, scaleFactor: Float): Path {
         val path = Path()
         val cx = rect.centerX()
         val cy = rect.centerY()
         val rx = rect.width() / 2f
         val ry = rect.height() / 2f
-        when (style) {
+        val cornerPx = border.cornerRadiusDp * scaleFactor
+        when (border.style) {
+            BorderShapeStyle.NONE -> path.addRect(rect, Path.Direction.CW)
+            BorderShapeStyle.RECT_SOLID,
+            BorderShapeStyle.DOUBLE_FRAME,
+            BorderShapeStyle.TECH_BRACKETS -> path.addRect(rect, Path.Direction.CW)
             BorderShapeStyle.ROUNDED_CINEMA -> {
-                val r = rect.width().coerceAtMost(rect.height()) * 0.06f + 8f * scaleFactor
+                val r = (minOf(rect.width(), rect.height()) * 0.06f + cornerPx).coerceAtMost(minOf(rx, ry) * 0.96f)
+                path.addRoundRect(rect, r, r, Path.Direction.CW)
+            }
+            BorderShapeStyle.NEON_DASHED -> {
+                val r = cornerPx.coerceAtMost(minOf(rx, ry) * 0.96f)
                 path.addRoundRect(rect, r, r, Path.Direction.CW)
             }
             BorderShapeStyle.CHAMFERED_OCTAGON -> {
@@ -468,29 +564,20 @@ class ExportFrameRenderer {
                 path.close()
             }
             BorderShapeStyle.CIRCLE_PORTRAIT -> path.addCircle(cx, cy, minOf(rx, ry) * 0.94f, Path.Direction.CW)
-            else -> path.addRect(rect, Path.Direction.CW)
         }
         return path
     }
 
-    private fun clipBorderShapeIfEnclosed(canvas: Canvas, border: BorderConfig, width: Int, height: Int) {
-        if (border.style in listOf(
-                BorderShapeStyle.ROUNDED_CINEMA,
-                BorderShapeStyle.CHAMFERED_OCTAGON,
-                BorderShapeStyle.DIAMOND_FRAME,
-                BorderShapeStyle.HEXAGON_FRAME,
-                BorderShapeStyle.CIRCLE_PORTRAIT
-            )
-        ) {
-            val rect = buildBorderRect(border, width, height)
-            val path = buildBorderPolygonPath(border.style, rect, width / 380f)
+    private fun clipBorderShapeIfActive(canvas: Canvas, border: BorderConfig, bounds: RectF, scaleFactor: Float) {
+        if (border.style != BorderShapeStyle.NONE) {
+            val rect = buildBorderRect(border, bounds, scaleFactor)
+            val path = buildBorderPolygonPath(border, rect, scaleFactor)
             canvas.clipPath(path)
         }
     }
 
-    private fun drawBorderOverlay(canvas: Canvas, border: BorderConfig, width: Int, height: Int, opacity: Float) {
-        val scaleFactor = width / 380f
-        val rect = buildBorderRect(border, width, height)
+    private fun drawBorderOverlay(canvas: Canvas, border: BorderConfig, bounds: RectF, scaleFactor: Float, opacity: Float) {
+        val rect = buildBorderRect(border, bounds, scaleFactor)
         val alphaInt = (opacity * 255).toInt().coerceIn(0, 255)
         val primaryCol = (border.colorHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
         val secondaryCol = (border.secondaryColorHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
@@ -509,12 +596,12 @@ class ExportFrameRenderer {
 
         when (border.style) {
             BorderShapeStyle.NONE -> Unit
-            BorderShapeStyle.RECT_SOLID -> canvas.drawRect(rect, strokePaint)
+            BorderShapeStyle.RECT_SOLID,
             BorderShapeStyle.ROUNDED_CINEMA,
             BorderShapeStyle.CHAMFERED_OCTAGON,
             BorderShapeStyle.DIAMOND_FRAME,
             BorderShapeStyle.HEXAGON_FRAME,
-            BorderShapeStyle.CIRCLE_PORTRAIT -> canvas.drawPath(buildBorderPolygonPath(border.style, rect, scaleFactor), strokePaint)
+            BorderShapeStyle.CIRCLE_PORTRAIT -> canvas.drawPath(buildBorderPolygonPath(border, rect, scaleFactor), strokePaint)
             BorderShapeStyle.DOUBLE_FRAME -> {
                 canvas.drawRect(rect, strokePaint)
                 val innerInset = strokePx * 1.9f
@@ -537,10 +624,11 @@ class ExportFrameRenderer {
                 canvas.drawLine(rect.right, rect.bottom, rect.right, rect.bottom - arm, strokePaint)
             }
             BorderShapeStyle.NEON_DASHED -> {
+                val r = (border.cornerRadiusDp * scaleFactor).coerceAtMost(minOf(rect.width(), rect.height()) * 0.48f)
                 val dashPaint = Paint(strokePaint).apply {
                     pathEffect = DashPathEffect(floatArrayOf(strokePx * 3.5f, strokePx * 2f), 0f)
                 }
-                canvas.drawRoundRect(rect, border.cornerRadiusDp * scaleFactor, border.cornerRadiusDp * scaleFactor, dashPaint)
+                canvas.drawRoundRect(rect, r, r, dashPaint)
             }
         }
     }
@@ -690,9 +778,25 @@ class ExportFrameRenderer {
         fontCache: Map<String, Typeface>
     ) {
         val cfg = clip.textConfig ?: return
-        val scaleFactor = width / 380f
+        val scaleFactor = (width / 380f) * 0.85f
         val tf = cfg.customFontPath?.let { fontCache[it] } ?: fontCache[cfg.fontId] ?: Typeface.DEFAULT
-        val alphaInt = (opacity * 255).toInt().coerceIn(0, 255)
+
+        val localMs = (playheadMs - clip.startMs).coerceAtLeast(0L)
+        val progress = if (clip.durationMs > 0L) {
+            (localMs.toFloat() / clip.durationMs.toFloat()).coerceIn(0f, 1f)
+        } else 0f
+        val loopPhase = (localMs % 2200L) / 2200f
+
+        val liveAlphaMult = when (cfg.liveEffect) {
+            TextLiveEffect.NEON_FLICKER -> {
+                val s = sin(localMs * 0.022f)
+                if (s < -0.78f) 0.54f else 1f
+            }
+            TextLiveEffect.PULSE_GLOW -> 0.86f + 0.14f * sin(localMs * 0.0045f)
+            else -> 1f
+        }
+        val effAlpha = (opacity * liveAlphaMult).coerceIn(0f, 1f)
+        val alphaInt = (effAlpha * 255).toInt().coerceIn(0, 255)
         val accent = (cfg.accentColorHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
         val mainColor = (cfg.textColorHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
         val layoutAlign = when (cfg.textAlign) {
@@ -701,7 +805,7 @@ class ExportFrameRenderer {
             StudioTextAlign.RIGHT -> Layout.Alignment.ALIGN_OPPOSITE
         }
 
-        val visibleText = if (xform.textRevealFraction < 0.999f) {
+        val baseRevealedText = if (xform.textRevealFraction < 0.999f) {
             when {
                 xform.textWordMode -> {
                     val words = cfg.text.split(" ")
@@ -720,12 +824,58 @@ class ExportFrameRenderer {
             }
         } else cfg.text
 
+        val visibleText = if (cfg.liveEffect == TextLiveEffect.TYPEWRITER_CURSOR && baseRevealedText.isNotEmpty()) {
+            val typeFrac = (progress / 0.65f).coerceIn(0.08f, 1f)
+            val keepChars = (baseRevealedText.length * typeFrac).roundToInt().coerceIn(1, baseRevealedText.length)
+            val showCursor = ((localMs / 350L) % 2L) == 0L
+            if (showCursor) baseRevealedText.take(keepChars) + "▌" else baseRevealedText.take(keepChars)
+        } else {
+            baseRevealedText
+        }
+
+        val liveOffsetX = if (cfg.liveEffect == TextLiveEffect.GLITCH_RGB && abs(sin(localMs * 0.024f)) > 0.72f) {
+            sin(localMs * 0.091f) * 5f * scaleFactor
+        } else 0f
+        val liveOffsetY = if (cfg.liveEffect == TextLiveEffect.WAVE_BOUNCE) {
+            sin(localMs * 0.007f) * 6f * scaleFactor
+        } else 0f
+
         val textSizePx = cfg.fontSizeSp * scaleFactor
         val maxBoxW = (width * 0.84f).toInt().coerceAtLeast(100)
-        val effShadowRadius = maxOf(cfg.shadowRadius, xform.shadowStrength * 14f)
+        val baseShadow = maxOf(cfg.shadowRadius, xform.shadowStrength * 14f)
+        val effShadowRadius = when (cfg.liveEffect) {
+            TextLiveEffect.PULSE_GLOW -> baseShadow.coerceAtLeast(10f) * (0.85f + 0.55f * abs(sin(localMs * 0.0045f)))
+            TextLiveEffect.NEON_FLICKER -> baseShadow.coerceAtLeast(18f)
+            else -> baseShadow
+        }
+
+        val drawStr = visibleText.ifEmpty { " " }
+        val styledText: CharSequence = if (cfg.karaokeHighlight && visibleText.isNotEmpty()) {
+            val words = drawStr.split(" ")
+            val activeWordCount = (words.size * progress).toInt().coerceIn(0, words.size)
+            val dimmedAlpha = (alphaInt * 0.68f).toInt().coerceIn(0, 255)
+            val dimmedMain = (cfg.textColorHex.toInt() and 0x00FFFFFF) or (dimmedAlpha shl 24)
+            SpannableString(drawStr).apply {
+                var cursor = 0
+                words.forEachIndexed { idx, w ->
+                    val end = (cursor + w.length).coerceAtMost(drawStr.length)
+                    if (end > cursor) {
+                        val wordCol = if (idx <= activeWordCount) accent else dimmedMain
+                        setSpan(ForegroundColorSpan(wordCol), cursor, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        if (idx == activeWordCount) {
+                            setSpan(StyleSpan(Typeface.BOLD), cursor, end, Spanned.SPAN_EXCLUSIVE_EXCLUSIVE)
+                        }
+                    }
+                    cursor = end + 1
+                }
+            }
+        } else {
+            drawStr
+        }
 
         val textPaint = TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
             typeface = tf
+            isFakeBoldText = true
             textSize = textSizePx
             color = mainColor
             letterSpacing = (cfg.letterSpacingSp + xform.textSpacingBoostSp) * 0.04f
@@ -736,21 +886,60 @@ class ExportFrameRenderer {
                 val shCol = (cfg.shadowColorHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
                 setShadowLayer(effShadowRadius * scaleFactor * 0.5f, 0f, 3f * scaleFactor, shCol)
             }
-            if (cfg.useGradient) {
-                val g1 = (cfg.gradientStartHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
-                val g2 = (cfg.gradientEndHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
-                shader = LinearGradient(-maxBoxW / 2f, 0f, maxBoxW / 2f, 0f, g1, g2, Shader.TileMode.CLAMP)
-            }
         }
 
-        val drawStr = visibleText.ifEmpty { " " }
-        val layout = StaticLayout.Builder.obtain(drawStr, 0, drawStr.length, textPaint, maxBoxW)
+        val measureLayout = StaticLayout.Builder.obtain(styledText, 0, styledText.length, textPaint, maxBoxW)
             .setAlignment(layoutAlign)
             .setLineSpacing(0f, cfg.lineHeightMult.coerceIn(0.85f, 2.2f))
             .build()
+        val measuredTextWidth = (0 until measureLayout.lineCount)
+            .maxOfOrNull { measureLayout.getLineWidth(it) }
+            ?.coerceAtLeast(24f)
+            ?: measureLayout.width.toFloat().coerceAtLeast(24f)
 
-        val boxW = layout.width.toFloat() + 36f * scaleFactor
+        val layout: StaticLayout = when {
+            cfg.liveEffect == TextLiveEffect.SHIMMER_SWEEP && !cfg.karaokeHighlight -> {
+                val c1 = if (cfg.useGradient) ((cfg.gradientStartHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)) else mainColor
+                val c2 = if (cfg.useGradient) ((cfg.gradientEndHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)) else accent
+                val highlightWhite = (0x00FFFFFF) or (alphaInt shl 24)
+                val sweepStart = (loopPhase * (measuredTextWidth + 240f * scaleFactor)) - 140f * scaleFactor
+                textPaint.shader = LinearGradient(
+                    sweepStart, 0f,
+                    sweepStart + 240f * scaleFactor, 90f * scaleFactor,
+                    intArrayOf(c1, highlightWhite, c2, c1),
+                    floatArrayOf(0f, 0.45f, 0.65f, 1f),
+                    Shader.TileMode.CLAMP
+                )
+                StaticLayout.Builder.obtain(styledText, 0, styledText.length, textPaint, maxBoxW)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, cfg.lineHeightMult.coerceIn(0.85f, 2.2f))
+                    .build()
+            }
+            cfg.useGradient && !cfg.karaokeHighlight -> {
+                val g1 = (cfg.gradientStartHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
+                val g2 = (cfg.gradientEndHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
+                val leftEdge = when (cfg.textAlign) {
+                    StudioTextAlign.LEFT -> 0f
+                    StudioTextAlign.CENTER -> ((measureLayout.width - measuredTextWidth) / 2f).coerceAtLeast(0f)
+                    StudioTextAlign.RIGHT -> (measureLayout.width - measuredTextWidth).coerceAtLeast(0f)
+                }
+                textPaint.shader = LinearGradient(
+                    leftEdge, 0f, leftEdge + measuredTextWidth, 0f,
+                    g1, g2, Shader.TileMode.CLAMP
+                )
+                StaticLayout.Builder.obtain(styledText, 0, styledText.length, textPaint, maxBoxW)
+                    .setAlignment(layoutAlign)
+                    .setLineSpacing(0f, cfg.lineHeightMult.coerceIn(0.85f, 2.2f))
+                    .build()
+            }
+            else -> measureLayout
+        }
+
+        val boxW = maxOf(measuredTextWidth, layout.width.toFloat()) + 36f * scaleFactor
         val boxH = layout.height.toFloat() + (if (cfg.subtitle.isNotBlank()) 34f else 18f) * scaleFactor
+
+        canvas.save()
+        canvas.translate(liveOffsetX, liveOffsetY)
 
         if (cfg.lowerThirdTemplate != LowerThirdTemplate.NONE || cfg.backgroundPill) {
             val pillBgColor = (cfg.pillColorHex.toInt() and 0x00FFFFFF) or ((minOf(alphaInt, (cfg.pillColorHex ushr 24).toInt())) shl 24)
@@ -765,12 +954,59 @@ class ExportFrameRenderer {
         }
 
         canvas.save()
-        canvas.translate(-layout.width / 2f, -layout.height / 2f + if (xform.splitCharWave > 0.05f) sin(playheadMs * 0.02f) * 4f * xform.splitCharWave else 0f)
+        val waveY = if (xform.splitCharWave > 0.05f) sin(playheadMs * 0.02f) * 4f * xform.splitCharWave else 0f
+        canvas.translate(-layout.width / 2f, -layout.height / 2f + waveY)
+
+        if (cfg.liveEffect == TextLiveEffect.SHADOW_3D_POP) {
+            val shAlpha = (effAlpha * 230).toInt().coerceIn(0, 255)
+            val shPaint = TextPaint(textPaint).apply {
+                shader = null
+                clearShadowLayer()
+                color = (cfg.shadowColorHex.toInt() and 0x00FFFFFF) or (shAlpha shl 24)
+            }
+            val shLayout = StaticLayout.Builder.obtain(drawStr, 0, drawStr.length, shPaint, maxBoxW)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, cfg.lineHeightMult.coerceIn(0.85f, 2.2f))
+                .build()
+            for (step in 3 downTo 1) {
+                canvas.save()
+                canvas.translate(step * 1.8f * scaleFactor, step * 1.8f * scaleFactor)
+                shLayout.draw(canvas)
+                canvas.restore()
+            }
+        }
+
+        if (cfg.liveEffect == TextLiveEffect.GLITCH_RGB) {
+            val glitchAlpha = (effAlpha * 204).toInt().coerceIn(0, 255)
+            val cyanPaint = TextPaint(textPaint).apply {
+                shader = null; clearShadowLayer()
+                color = (0x0000E5FF) or (glitchAlpha shl 24)
+            }
+            val magPaint = TextPaint(textPaint).apply {
+                shader = null; clearShadowLayer()
+                color = (0x00FF2E93) or (glitchAlpha shl 24)
+            }
+            canvas.save()
+            canvas.translate(-2.5f * scaleFactor, -1f * scaleFactor)
+            StaticLayout.Builder.obtain(drawStr, 0, drawStr.length, cyanPaint, maxBoxW)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, cfg.lineHeightMult.coerceIn(0.85f, 2.2f))
+                .build().draw(canvas)
+            canvas.restore()
+
+            canvas.save()
+            canvas.translate(2.5f * scaleFactor, 1f * scaleFactor)
+            StaticLayout.Builder.obtain(drawStr, 0, drawStr.length, magPaint, maxBoxW)
+                .setAlignment(layoutAlign)
+                .setLineSpacing(0f, cfg.lineHeightMult.coerceIn(0.85f, 2.2f))
+                .build().draw(canvas)
+            canvas.restore()
+        }
 
         if (cfg.strokeWidthPx > 0.2f) {
             val strokePaint = TextPaint(textPaint).apply {
                 shader = null; clearShadowLayer(); style = Paint.Style.STROKE
-                strokeWidth = cfg.strokeWidthPx * scaleFactor * 0.9f
+                strokeWidth = cfg.strokeWidthPx * scaleFactor * 1.15f
                 strokeJoin = Paint.Join.ROUND
                 color = (cfg.strokeColorHex.toInt() and 0x00FFFFFF) or (alphaInt shl 24)
             }
@@ -791,16 +1027,19 @@ class ExportFrameRenderer {
         }
 
         if (cfg.subtitle.isNotBlank()) {
-            canvas.drawText(cfg.subtitle, 0f, boxH / 2f - 10f * scaleFactor, TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
-                typeface = tf; textSize = (cfg.fontSizeSp * 0.54f) * scaleFactor; color = accent; textAlign = Paint.Align.CENTER
+            val (subX, subPaintAlign) = when (cfg.textAlign) {
+                StudioTextAlign.LEFT -> (-measuredTextWidth / 2f) to Paint.Align.LEFT
+                StudioTextAlign.CENTER -> 0f to Paint.Align.CENTER
+                StudioTextAlign.RIGHT -> (measuredTextWidth / 2f) to Paint.Align.RIGHT
+            }
+            canvas.drawText(cfg.subtitle, subX, boxH / 2f - 10f * scaleFactor, TextPaint(Paint.ANTI_ALIAS_FLAG).apply {
+                typeface = tf
+                textSize = (cfg.fontSizeSp * 0.48f) * scaleFactor
+                color = accent
+                textAlign = subPaintAlign
             })
         }
 
-        if (cfg.karaokeHighlight && clip.durationMs > 0L) {
-            val progress = ((playheadMs - clip.startMs).toFloat() / clip.durationMs.toFloat()).coerceIn(0f, 1f)
-            val startX = -boxW / 2f + 12f * scaleFactor
-            val endX = startX + (boxW - 24f * scaleFactor) * progress
-            canvas.drawRoundRect(RectF(startX, boxH / 2f - 5f * scaleFactor, endX, boxH / 2f - 2f * scaleFactor), 3f, 3f, Paint(Paint.ANTI_ALIAS_FLAG).apply { color = accent })
-        }
+        canvas.restore()
     }
 }

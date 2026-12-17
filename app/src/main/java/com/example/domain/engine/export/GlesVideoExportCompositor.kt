@@ -58,6 +58,7 @@ class GlesVideoExportCompositor(
     private var oesChromaEnabledLoc = -1
     private var oesChromaStrengthLoc = -1
     private var oesVignetteLoc = -1
+    private var oesGlowLoc = -1
     private var oesResolutionLoc = -1
 
     // RGBA 2D overlay program locations
@@ -208,6 +209,7 @@ class GlesVideoExportCompositor(
         anchorY: Float,
         mergedGrade: LumetriColorGrade,
         vignetteStrength: Float,
+        glowStrength: Float = 0f,
         overlayBitmap: Bitmap?,
         ptsNs: Long
     ): Boolean {
@@ -269,6 +271,7 @@ class GlesVideoExportCompositor(
         GLES20.glUniform1f(oesChromaEnabledLoc, if (mergedGrade.chromaKeyEnabled) 1f else 0f)
         GLES20.glUniform1f(oesChromaStrengthLoc, mergedGrade.chromaKeyStrength)
         GLES20.glUniform1f(oesVignetteLoc, vignetteStrength.coerceIn(0f, 1f))
+        GLES20.glUniform1f(oesGlowLoc, glowStrength.coerceIn(0f, 1f))
         GLES20.glUniform2f(oesResolutionLoc, outWidth.toFloat(), outHeight.toFloat())
 
         vertexBuf.position(0)
@@ -418,6 +421,7 @@ class GlesVideoExportCompositor(
         oesChromaEnabledLoc = GLES20.glGetUniformLocation(oesProgram, "uChromaEnabled")
         oesChromaStrengthLoc = GLES20.glGetUniformLocation(oesProgram, "uChromaStrength")
         oesVignetteLoc = GLES20.glGetUniformLocation(oesProgram, "uVignette")
+        oesGlowLoc = GLES20.glGetUniformLocation(oesProgram, "uGlow")
         oesResolutionLoc = GLES20.glGetUniformLocation(oesProgram, "uResolution")
 
         rgbaProgram = buildProgram(RGBA_VERTEX_SHADER, RGBA_FRAGMENT_SHADER)
@@ -525,6 +529,7 @@ class GlesVideoExportCompositor(
             uniform float uChromaEnabled;
             uniform float uChromaStrength;
             uniform float uVignette;
+            uniform float uGlow;
             uniform vec2 uResolution;
 
             void main() {
@@ -541,8 +546,13 @@ class GlesVideoExportCompositor(
                     }
                     outAlpha *= kAlpha;
                 }
+                vec2 normUv = (gl_FragCoord.xy / max(uResolution, vec2(1.0))) - vec2(0.5);
+                if (uGlow > 0.02) {
+                    float glowDist = length(normUv) * 1.45;
+                    float glowAmt = clamp(1.0 - glowDist, 0.0, 1.0) * (uGlow * 0.22);
+                    graded.rgb = 1.0 - (1.0 - graded.rgb) * (1.0 - vec3(glowAmt));
+                }
                 if (uVignette > 0.02) {
-                    vec2 normUv = (gl_FragCoord.xy / max(uResolution, vec2(1.0))) - vec2(0.5);
                     float aspect = uResolution.x / max(uResolution.y, 1.0);
                     vec2 d = vec2(normUv.x * max(aspect, 1.0), normUv.y * max(1.0 / max(aspect, 0.1), 1.0));
                     float dist = length(d) / 0.72;

@@ -14,6 +14,7 @@ import androidx.compose.foundation.layout.Row
 import androidx.compose.foundation.layout.Spacer
 import androidx.compose.foundation.layout.fillMaxWidth
 import androidx.compose.foundation.layout.height
+import androidx.compose.foundation.layout.heightIn
 import androidx.compose.foundation.layout.padding
 import androidx.compose.foundation.layout.size
 import androidx.compose.foundation.layout.width
@@ -31,8 +32,10 @@ import androidx.compose.material.icons.filled.AutoFixHigh
 import androidx.compose.material.icons.filled.Close
 import androidx.compose.material.icons.filled.ContentCopy
 import androidx.compose.material.icons.filled.ContentCut
+import androidx.compose.material.icons.filled.Crop
 import androidx.compose.material.icons.filled.DeleteOutline
 import androidx.compose.material.icons.filled.Diamond
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.Layers
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.LockOpen
@@ -40,6 +43,7 @@ import androidx.compose.material.icons.filled.Mic
 import androidx.compose.material.icons.filled.Palette
 import androidx.compose.material.icons.filled.PersonOutline
 import androidx.compose.material.icons.filled.PlayArrow
+import androidx.compose.material.icons.filled.RestartAlt
 import androidx.compose.material.icons.filled.Speed
 import androidx.compose.material.icons.filled.Stop
 import androidx.compose.material.icons.filled.TextFields
@@ -75,6 +79,7 @@ import androidx.compose.ui.unit.sp
 import androidx.core.content.ContextCompat
 import androidx.lifecycle.compose.collectAsStateWithLifecycle
 import androidx.compose.foundation.clickable
+import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.material.icons.filled.FormatAlignCenter
 import androidx.compose.material.icons.filled.FormatAlignLeft
@@ -82,6 +87,8 @@ import androidx.compose.material.icons.filled.FormatAlignRight
 import androidx.compose.material.icons.filled.UploadFile
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Brush
+import com.example.domain.model.CropAspectPreset
+import com.example.domain.model.CropConfig
 import com.example.domain.engine.AudioSynthEngine
 import com.example.domain.engine.CustomFontManager
 import com.example.domain.engine.MediaProbeHelper
@@ -99,6 +106,7 @@ import com.example.domain.model.SfxCategory
 import com.example.domain.model.StudioFontOption
 import com.example.domain.model.StudioTextAlign
 import com.example.domain.model.TextLayerConfig
+import com.example.domain.model.TextLiveEffect
 import com.example.domain.model.TimelineClip
 import com.example.domain.model.TrackType
 import com.example.domain.model.TransitionType
@@ -116,10 +124,11 @@ import com.example.ui.theme.TextPrimary
 import com.example.ui.theme.TextSecondary
 
 enum class ProToolSection(val labelBn: String, val labelEn: String) {
+    CROP("ক্রপ ও ফ্রেম", "Crop"),
     SPEED("স্পিড", "Speed"),
     COLOR("কালার ও কার্ভস", "Color"),
     ANIMATION("অ্যানিমেশন ও কি-ফ্রেম", "Animation"),
-    BACKGROUND("ব্যাকগ্রাউন্ড ও মাস্ক", "Background"),
+    BACKGROUND("ব্যাকগ্রাউন্ড ও বর্ডার", "BG & Border"),
     VOLUME("ভলিউম ও অটো-ডাকিং", "Audio & SFX"),
     TEXT_FONT("টেক্সট ও ফন্ট", "Text & Font"),
     TRANSITION("ট্রানজিশন স্টুডিও", "Transition Studio"),
@@ -149,9 +158,11 @@ fun BottomActionToolGrid(
             .padding(horizontal = 8.dp, vertical = 6.dp),
         verticalArrangement = Arrangement.spacedBy(6.dp)
     ) {
-        // Row 1: কাট | ডিলিট | স্পিড | কালার | অ্যানিমেশন | ব্যাকগ্রাউন্ড
+        // Row 1: কাট | ক্রপ | ডিলিট | স্পিড | কালার | অ্যানিমেশন | ব্যাকগ্রাউন্ড (horizontalScroll keeps compact labels crisp)
         Row(
-            modifier = Modifier.fillMaxWidth(),
+            modifier = Modifier
+                .fillMaxWidth()
+                .horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp)
         ) {
             ProGridTile(
@@ -161,7 +172,16 @@ fun BottomActionToolGrid(
                 isActive = false,
                 tag = "grid_cut",
                 onClick = onSplit,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.width(56.dp)
+            )
+            ProGridTile(
+                icon = Icons.Default.Crop,
+                label = if (isBangla) "ক্রপ" else "Crop",
+                tint = CyanPlayhead,
+                isActive = activeSection == ProToolSection.CROP,
+                tag = "grid_crop",
+                onClick = { onSelectSection(ProToolSection.CROP) },
+                modifier = Modifier.width(56.dp)
             )
             ProGridTile(
                 icon = Icons.Default.DeleteOutline,
@@ -170,7 +190,7 @@ fun BottomActionToolGrid(
                 isActive = false,
                 tag = "grid_delete",
                 onClick = onDelete,
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.width(56.dp)
             )
             ProGridTile(
                 icon = Icons.Default.Speed,
@@ -179,7 +199,7 @@ fun BottomActionToolGrid(
                 isActive = activeSection == ProToolSection.SPEED,
                 tag = "grid_speed",
                 onClick = { onSelectSection(ProToolSection.SPEED) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.width(56.dp)
             )
             ProGridTile(
                 icon = Icons.Default.Palette,
@@ -188,7 +208,7 @@ fun BottomActionToolGrid(
                 isActive = activeSection == ProToolSection.COLOR,
                 tag = "grid_color",
                 onClick = { onSelectSection(ProToolSection.COLOR) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.width(56.dp)
             )
             ProGridTile(
                 icon = Icons.Default.AutoFixHigh,
@@ -197,16 +217,16 @@ fun BottomActionToolGrid(
                 isActive = activeSection == ProToolSection.ANIMATION,
                 tag = "grid_anim",
                 onClick = { onSelectSection(ProToolSection.ANIMATION) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.width(58.dp)
             )
             ProGridTile(
                 icon = Icons.Default.PersonOutline,
-                label = if (isBangla) "ব্যাকগ্রাউন্ড" else "BG/Mask",
+                label = if (isBangla) "বর্ডার/মাস্ক" else "Border/BG",
                 tint = EmeraldAudio,
                 isActive = activeSection == ProToolSection.BACKGROUND,
                 tag = "grid_bg",
                 onClick = { onSelectSection(ProToolSection.BACKGROUND) },
-                modifier = Modifier.weight(1f)
+                modifier = Modifier.width(62.dp)
             )
         }
 
@@ -328,6 +348,8 @@ fun ExpandableInspectorSheet(
     onUpdateClip: (String, (TimelineClip) -> TimelineClip) -> Unit,
     onUpdateSpeed: (String, Float) -> Unit = { _, _ -> },
     onSelectAudioTarget: (String) -> Unit = {},
+    onSelectTextTarget: (String) -> Unit = {},
+    onOpenTextEditDialog: (String) -> Unit = {},
     onOpenFloatingAnimEditor: () -> Unit = {},
     onAddKeyframe: (String) -> Unit,
     onSeek: (Long) -> Unit,
@@ -346,7 +368,11 @@ fun ExpandableInspectorSheet(
     onDiscardPreviewDraft: () -> Unit = {},
     onOpenChartStudio: () -> Unit = {},
     onOpenMapStudio: () -> Unit = {},
+    onOpenCropStudio: () -> Unit = {},
     onPickAudioFile: () -> Unit,
+    onPickVideoForAudio: () -> Unit = {},
+    onExtractSelectedVideoAudio: (String) -> Unit = {},
+    isExtractingAudio: Boolean = false,
     onImportCustomFont: (clipId: String) -> Unit,
     onVoiceoverRecorded: (String, Long) -> Unit,
     onClose: () -> Unit,
@@ -474,9 +500,22 @@ fun ExpandableInspectorSheet(
                     }
                 }
 
+                ProToolSection.CROP -> {
+                    if (selectedClip != null) {
+                        CropInspector(
+                            clip = selectedClip,
+                            isBangla = isBangla,
+                            onOpenCropStudio = onOpenCropStudio,
+                            onUpdateClip = { fn -> onUpdateClip(selectedClip.id, fn) }
+                        )
+                    } else {
+                        EmptySelectionHint(isBangla)
+                    }
+                }
+
                 ProToolSection.BACKGROUND -> {
                     if (selectedClip != null) {
-                        MaskAndBlendInspector(selectedClip, isBangla) { fn -> onUpdateClip(selectedClip.id, fn) }
+                        MaskAndBlendInspector(selectedClip, isBangla, onOpenCropStudio) { fn -> onUpdateClip(selectedClip.id, fn) }
                     } else {
                         EmptySelectionHint(isBangla)
                     }
@@ -487,10 +526,13 @@ fun ExpandableInspectorSheet(
                         clip = selectedClip,
                         allClips = allClips,
                         isBangla = isBangla,
+                        isExtractingAudio = isExtractingAudio,
                         voiceoverRecorder = voiceoverRecorder,
                         onSelectAudioTarget = onSelectAudioTarget,
                         onUpdateClip = { fn -> selectedClip?.let { onUpdateClip(it.id, fn) } },
                         onPickAudioFile = onPickAudioFile,
+                        onPickVideoForAudio = onPickVideoForAudio,
+                        onExtractSelectedVideoAudio = onExtractSelectedVideoAudio,
                         onVoiceoverRecorded = onVoiceoverRecorded
                     )
                     if (selectedClip != null) {
@@ -499,12 +541,20 @@ fun ExpandableInspectorSheet(
                 }
 
                 ProToolSection.TEXT_FONT -> {
-                    if (selectedClip != null) {
+                    val textClips = remember(allClips) { allClips.filter { it.textConfig != null } }
+                    val targetTextClip = selectedClip?.takeIf { it.textConfig != null }
+                        ?: textClips.firstOrNull { it.isActiveAt(playheadMs) }
+                        ?: textClips.firstOrNull()
+                        ?: selectedClip
+                    if (targetTextClip != null) {
                         TextFontInspector(
-                            clip = selectedClip,
+                            clip = targetTextClip,
+                            textClips = textClips,
                             isBangla = isBangla,
-                            onImportCustomFont = { onImportCustomFont(selectedClip.id) },
-                            onUpdateClip = { fn -> onUpdateClip(selectedClip.id, fn) }
+                            onSelectTextClip = { id -> onSelectTextTarget(id) },
+                            onOpenTextEditDialog = { onOpenTextEditDialog(targetTextClip.id) },
+                            onImportCustomFont = { onImportCustomFont(targetTextClip.id) },
+                            onUpdateClip = { fn -> onUpdateClip(targetTextClip.id, fn) }
                         )
                     } else {
                         EmptySelectionHint(isBangla)
@@ -660,18 +710,73 @@ private fun EmptySelectionHint(isBangla: Boolean) {
 @Composable
 private fun TextFontInspector(
     clip: TimelineClip,
+    textClips: List<TimelineClip> = emptyList(),
     isBangla: Boolean,
+    onSelectTextClip: (String) -> Unit = {},
+    onOpenTextEditDialog: () -> Unit = {},
     onImportCustomFont: () -> Unit,
     onUpdateClip: ((TimelineClip) -> TimelineClip) -> Unit
 ) {
     val tc = clip.textConfig ?: TextLayerConfig()
+
+    if (textClips.size > 1) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = if (isBangla) "সব টেক্সট ক্লিপ (${textClips.size}) — ট্যাপ করে এডিট করুন" else "All Text Clips (${textClips.size})",
+                style = MaterialTheme.typography.labelSmall,
+                color = CyanPlayhead,
+                fontWeight = FontWeight.Bold
+            )
+            LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                items(textClips, key = { it.id }) { tClip ->
+                    val active = tClip.id == clip.id
+                    FilterChip(
+                        selected = active,
+                        onClick = { onSelectTextClip(tClip.id) },
+                        label = {
+                            Text(
+                                text = tClip.textConfig?.text?.take(16)?.ifBlank { tClip.title } ?: tClip.title,
+                                style = MaterialTheme.typography.labelSmall,
+                                maxLines = 1
+                            )
+                        },
+                        colors = FilterChipDefaults.filterChipColors(
+                            selectedContainerColor = AmberDocumentary.copy(alpha = 0.22f),
+                            selectedLabelColor = AmberDocumentary
+                        )
+                    )
+                }
+            }
+        }
+    }
+
+    Button(
+        onClick = onOpenTextEditDialog,
+        colors = ButtonDefaults.buttonColors(containerColor = AmberDocumentary, contentColor = StudioObsidian),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier
+            .fillMaxWidth()
+            .height(48.dp)
+            .testTag("open_text_edit_dialog_btn")
+    ) {
+        Icon(Icons.Default.Edit, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = if (isBangla) "✏️ বড় স্ক্রিনে টেক্সট ও লাইভ স্টাইল এডিট করুন" else "✏️ Open Full Text & Live Style Editor",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+
     OutlinedTextField(
         value = tc.text,
-        onValueChange = { txt -> onUpdateClip { it.copy(title = txt.take(20), textConfig = tc.copy(text = txt)) } },
-        label = { Text(if (isBangla) "মূল টেক্সট (বাংলা / English)" else "Headline Text") },
-        singleLine = true,
+        onValueChange = { txt -> onUpdateClip { it.copy(title = txt.take(20).ifBlank { "টেক্সট" }, textConfig = tc.copy(text = txt)) } },
+        label = { Text(if (isBangla) "মূল টেক্সট (একাধিক লাইন)" else "Headline Text (Multi-line)") },
+        singleLine = false,
+        minLines = 2,
+        maxLines = 4,
         colors = OutlinedTextFieldDefaults.colors(focusedBorderColor = CyanPlayhead, unfocusedBorderColor = StudioBorder, focusedTextColor = TextPrimary, unfocusedTextColor = TextPrimary),
-        modifier = Modifier.fillMaxWidth()
+        modifier = Modifier.fillMaxWidth().testTag("inspector_headline_input")
     )
     OutlinedTextField(
         value = tc.subtitle,
@@ -682,9 +787,36 @@ private fun TextFontInspector(
         modifier = Modifier.fillMaxWidth()
     )
 
-    // 1. 16 Formatted Text Style Presets
+    // Live Text Effects
     Text(
-        text = if (isBangla) "ফর্মেটেড টেক্সট স্টাইল (${PresetCatalog.textStylePresets.size})" else "Formatted Text Styles (${PresetCatalog.textStylePresets.size})",
+        text = if (isBangla) "লাইভ টেক্সট ইফেক্ট (${TextLiveEffect.entries.size})" else "Live Text Effects (${TextLiveEffect.entries.size})",
+        style = MaterialTheme.typography.labelMedium,
+        color = CyanPlayhead,
+        fontWeight = FontWeight.Bold
+    )
+    LazyRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+        items(TextLiveEffect.entries, key = { it.name }) { effect ->
+            val selected = tc.liveEffect == effect
+            FilterChip(
+                selected = selected,
+                onClick = { onUpdateClip { it.copy(textConfig = tc.copy(liveEffect = effect)) } },
+                label = {
+                    Text(
+                        text = if (isBangla) effect.labelBn else effect.labelEn,
+                        style = MaterialTheme.typography.labelSmall
+                    )
+                },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = CyanPlayhead.copy(alpha = 0.22f),
+                    selectedLabelColor = CyanPlayhead
+                )
+            )
+        }
+    }
+
+    // 1. 34+ Formatted Text Style Presets
+    Text(
+        text = if (isBangla) "বড় হেডলাইন ও লাইভ স্টাইল (${PresetCatalog.textStylePresets.size})" else "Headline & Live Styles (${PresetCatalog.textStylePresets.size})",
         style = MaterialTheme.typography.labelMedium,
         color = AmberDocumentary,
         fontWeight = FontWeight.Bold
@@ -1107,11 +1239,134 @@ private fun LumetriSliderInspector(
 }
 
 @Composable
+private fun CropInspector(
+    clip: TimelineClip,
+    isBangla: Boolean,
+    onOpenCropStudio: () -> Unit,
+    onUpdateClip: ((TimelineClip) -> TimelineClip) -> Unit
+) {
+    val hasMedia = clip.mediaSource != null
+    val crop = clip.cropConfig.normalized()
+    if (!hasMedia) {
+        Surface(
+            color = StudioSurfaceElevated,
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, StudioBorder),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Text(
+                text = if (isBangla) "ভিডিও বা ছবি ক্লিপ সিলেক্ট করে ক্রপ ব্যবহার করুন" else "Select a video or photo clip to crop",
+                style = MaterialTheme.typography.bodySmall,
+                color = TextSecondary,
+                modifier = Modifier.padding(12.dp)
+            )
+        }
+        return
+    }
+
+    Button(
+        onClick = onOpenCropStudio,
+        colors = ButtonDefaults.buttonColors(containerColor = AmberDocumentary, contentColor = StudioObsidian),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().testTag("open_crop_studio_btn")
+    ) {
+        Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(17.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = if (isBangla) "✂️ ইন্টার‍্যাক্টিভ ক্রপ স্টুডিও খুলুন" else "✂️ Open Interactive Crop Studio",
+            style = MaterialTheme.typography.labelMedium,
+            fontWeight = FontWeight.ExtraBold
+        )
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(8.dp)
+    ) {
+        val srcW = clip.mediaSource.sourceWidth
+        val srcH = clip.mediaSource.sourceHeight
+        val srcAspect = if (srcW > 0 && srcH > 0) srcW.toFloat() / srcH.toFloat() else (16f / 9f)
+        CropAspectPreset.entries.forEach { preset ->
+            FilterChip(
+                selected = crop.aspectPreset == preset,
+                onClick = {
+                    val next = applyAspectPresetToCrop(crop, preset, srcAspect)
+                    onUpdateClip { it.copy(cropConfig = next) }
+                },
+                label = { Text(if (isBangla) preset.labelBn else preset.labelEn, style = MaterialTheme.typography.labelSmall) },
+                colors = FilterChipDefaults.filterChipColors(
+                    selectedContainerColor = AmberDocumentary,
+                    selectedLabelColor = StudioObsidian,
+                    labelColor = TextPrimary
+                )
+            )
+        }
+    }
+
+    Row(
+        modifier = Modifier.fillMaxWidth(),
+        horizontalArrangement = Arrangement.SpaceBetween,
+        verticalAlignment = Alignment.CenterVertically
+    ) {
+        Text(if (isBangla) "ফ্রেম ভরাট (Fill Canvas)" else "Fill Canvas Frame", style = MaterialTheme.typography.bodySmall, color = CyanPlayhead)
+        Switch(
+            checked = crop.fillFrame,
+            onCheckedChange = { fill -> onUpdateClip { it.copy(cropConfig = crop.copy(fillFrame = fill)) } },
+            colors = SwitchDefaults.colors(checkedThumbColor = CyanPlayhead)
+        )
+    }
+
+    InspectorSlider(if (isBangla) "বাম কাট (Left)" else "Left", crop.left, 0f..0.75f, "${(crop.left * 100).toInt()}%") { v ->
+        onUpdateClip { it.copy(cropConfig = crop.copy(left = v, aspectPreset = CropAspectPreset.FREE).normalized()) }
+    }
+    InspectorSlider(if (isBangla) "ডান কাট (Right)" else "Right", crop.right, 0.25f..1f, "${(crop.right * 100).toInt()}%") { v ->
+        onUpdateClip { it.copy(cropConfig = crop.copy(right = v, aspectPreset = CropAspectPreset.FREE).normalized()) }
+    }
+    InspectorSlider(if (isBangla) "উপর কাট (Top)" else "Top", crop.top, 0f..0.75f, "${(crop.top * 100).toInt()}%") { v ->
+        onUpdateClip { it.copy(cropConfig = crop.copy(top = v, aspectPreset = CropAspectPreset.FREE).normalized()) }
+    }
+    InspectorSlider(if (isBangla) "নিচ কাট (Bottom)" else "Bottom", crop.bottom, 0.25f..1f, "${(crop.bottom * 100).toInt()}%") { v ->
+        onUpdateClip { it.copy(cropConfig = crop.copy(bottom = v, aspectPreset = CropAspectPreset.FREE).normalized()) }
+    }
+
+    if (crop.isActive) {
+        Button(
+            onClick = { onUpdateClip { it.copy(cropConfig = CropConfig()) } },
+            colors = ButtonDefaults.buttonColors(containerColor = StudioSurfaceElevated, contentColor = TextPrimary),
+            shape = RoundedCornerShape(8.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.RestartAlt, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(if (isBangla) "ক্রপ রিসেট করুন" else "Reset Crop", style = MaterialTheme.typography.labelSmall)
+        }
+    }
+}
+
+@Composable
 private fun MaskAndBlendInspector(
     clip: TimelineClip,
     isBangla: Boolean,
+    onOpenCropStudio: () -> Unit = {},
     onUpdateClip: ((TimelineClip) -> TimelineClip) -> Unit
 ) {
+    if (clip.mediaSource != null) {
+        Button(
+            onClick = onOpenCropStudio,
+            colors = ButtonDefaults.buttonColors(containerColor = Color(0xFF152236), contentColor = CyanPlayhead),
+            border = BorderStroke(1.dp, CyanPlayhead.copy(alpha = 0.5f)),
+            shape = RoundedCornerShape(10.dp),
+            modifier = Modifier.fillMaxWidth()
+        ) {
+            Icon(Icons.Default.Crop, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(6.dp))
+            Text(
+                text = if (isBangla) "✂️ ভিডিও / ছবি ক্রপ করুন" else "✂️ Crop Video / Photo",
+                style = MaterialTheme.typography.labelMedium,
+                fontWeight = FontWeight.Bold
+            )
+        }
+    }
     // 1. Geometric Borders & Frame Shapes (10 Styles)
     val border = clip.borderConfig
     Text(
@@ -1205,10 +1460,13 @@ private fun AudioMixInspector(
     clip: TimelineClip?,
     allClips: List<TimelineClip>,
     isBangla: Boolean,
+    isExtractingAudio: Boolean,
     voiceoverRecorder: VoiceoverRecorder,
     onSelectAudioTarget: (String) -> Unit,
     onUpdateClip: ((TimelineClip) -> TimelineClip) -> Unit,
     onPickAudioFile: () -> Unit,
+    onPickVideoForAudio: () -> Unit,
+    onExtractSelectedVideoAudio: (String) -> Unit,
     onVoiceoverRecorded: (String, Long) -> Unit
 ) {
     val isRecording by voiceoverRecorder.isRecording.collectAsStateWithLifecycle()
@@ -1231,7 +1489,7 @@ private fun AudioMixInspector(
             },
             colors = ButtonDefaults.buttonColors(containerColor = if (isRecording) CoralAction else EmeraldAudio, contentColor = StudioObsidian),
             shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp)
         ) {
             Icon(if (isRecording) Icons.Default.Stop else Icons.Default.Mic, contentDescription = null, modifier = Modifier.size(16.dp))
             Spacer(modifier = Modifier.width(5.dp))
@@ -1239,11 +1497,70 @@ private fun AudioMixInspector(
         }
         Button(
             onClick = onPickAudioFile,
+            enabled = !isExtractingAudio,
             colors = ButtonDefaults.buttonColors(containerColor = AmberDocumentary, contentColor = StudioObsidian),
             shape = RoundedCornerShape(10.dp),
-            modifier = Modifier.weight(1f)
+            modifier = Modifier.weight(1f).heightIn(min = 48.dp).testTag("pick_audio_file_btn")
         ) {
-            Text(if (isBangla) "+ মিউজিক BGM" else "+ Music File", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold)
+            Icon(Icons.Default.UploadFile, contentDescription = null, modifier = Modifier.size(16.dp))
+            Spacer(modifier = Modifier.width(4.dp))
+            Text(if (isBangla) "ফাইল থেকে অডিও" else "Audio File", style = MaterialTheme.typography.labelSmall, fontWeight = FontWeight.Bold, maxLines = 1)
+        }
+    }
+
+    Button(
+        onClick = onPickVideoForAudio,
+        enabled = !isExtractingAudio,
+        colors = ButtonDefaults.buttonColors(containerColor = CyanPlayhead, contentColor = StudioObsidian),
+        shape = RoundedCornerShape(10.dp),
+        modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("extract_audio_from_video_btn")
+    ) {
+        Icon(Icons.Default.Audiotrack, contentDescription = null, modifier = Modifier.size(16.dp))
+        Spacer(modifier = Modifier.width(6.dp))
+        Text(
+            text = if (isBangla) "ভিডিও ফাইল থেকে অডিও নিন (Extract)" else "Extract Audio from Video File",
+            style = MaterialTheme.typography.labelSmall,
+            fontWeight = FontWeight.Bold
+        )
+    }
+
+    if (clip != null && clip.mediaSource?.isVideo == true) {
+        Surface(
+            onClick = { if (!isExtractingAudio) onExtractSelectedVideoAudio(clip.id) },
+            color = EmeraldAudio.copy(alpha = 0.14f),
+            shape = RoundedCornerShape(10.dp),
+            border = BorderStroke(1.dp, EmeraldAudio),
+            modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp).testTag("extract_selected_video_audio_btn")
+        ) {
+            Row(
+                modifier = Modifier.padding(horizontal = 12.dp, vertical = 10.dp),
+                verticalAlignment = Alignment.CenterVertically,
+                horizontalArrangement = Arrangement.Center
+            ) {
+                Icon(Icons.Default.ContentCut, contentDescription = null, tint = EmeraldAudio, modifier = Modifier.size(16.dp))
+                Spacer(modifier = Modifier.width(6.dp))
+                Text(
+                    text = if (isBangla) "এই ভিডিওর অডিও আলাদা করে অডিও ট্র্যাকে নামান" else "Extract Clip Audio to Audio Track",
+                    style = MaterialTheme.typography.labelSmall,
+                    fontWeight = FontWeight.Bold,
+                    color = EmeraldAudio
+                )
+            }
+        }
+    }
+
+    if (isExtractingAudio) {
+        Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+            Text(
+                text = if (isBangla) "ভিডিও থেকে অডিও আলাদা করা হচ্ছে..." else "Extracting audio from video...",
+                style = MaterialTheme.typography.labelSmall,
+                color = CyanPlayhead
+            )
+            LinearProgressIndicator(
+                color = CyanPlayhead,
+                trackColor = StudioObsidian,
+                modifier = Modifier.fillMaxWidth().height(5.dp)
+            )
         }
     }
 

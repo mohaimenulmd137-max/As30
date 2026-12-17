@@ -39,10 +39,12 @@ import androidx.compose.material.icons.automirrored.filled.HelpOutline
 import androidx.compose.material.icons.automirrored.filled.Redo
 import androidx.compose.material.icons.automirrored.filled.Undo
 import androidx.compose.material.icons.automirrored.filled.VolumeUp
+import androidx.compose.material.icons.filled.Add
 import androidx.compose.material.icons.filled.AddPhotoAlternate
 import androidx.compose.material.icons.filled.AutoAwesome
 import androidx.compose.material.icons.filled.BarChart
 import androidx.compose.material.icons.filled.Close
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.FileDownload
 import androidx.compose.material.icons.filled.Fullscreen
 import androidx.compose.material.icons.filled.GridOn
@@ -142,6 +144,15 @@ fun EditorScreen(
     val userAnimationPresets by viewModel.userAnimationPresets.collectAsStateWithLifecycle()
     val beforeAfterBypassAnim by viewModel.beforeAfterBypassAnim.collectAsStateWithLifecycle()
     val copiedKeyframe by viewModel.copiedKeyframe.collectAsStateWithLifecycle()
+    val isExtractingAudio by viewModel.isExtractingAudio.collectAsStateWithLifecycle()
+    val audioStatusMessage by viewModel.audioStatusMessage.collectAsStateWithLifecycle()
+
+    LaunchedEffect(audioStatusMessage) {
+        if (audioStatusMessage != null) {
+            kotlinx.coroutines.delay(3500L)
+            viewModel.dismissAudioStatusMessage()
+        }
+    }
 
     var showExportDialog by remember { mutableStateOf(false) }
     var showMediaMenu by remember { mutableStateOf(false) }
@@ -158,6 +169,10 @@ fun EditorScreen(
     var showUniversalMapStudio by remember { mutableStateOf(false) }
     var showGuideDialog by remember { mutableStateOf(false) }
     var showTimelineSyncDialog by remember { mutableStateOf(false) }
+    var showCropStudioDialog by remember { mutableStateOf(false) }
+    var showTextEditDialog by remember { mutableStateOf(false) }
+    var showTextPillMenu by remember { mutableStateOf(false) }
+    var textEditTargetClipId by remember { mutableStateOf<String?>(null) }
     var chartStudioClipId by remember { mutableStateOf<String?>(null) }
     var mapStudioClipId by remember { mutableStateOf<String?>(null) }
     var universalMapEditClipId by remember { mutableStateOf<String?>(null) }
@@ -202,7 +217,18 @@ fun EditorScreen(
             runCatching {
                 context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
             }
-            viewModel.addAudioClip(uri, "ব্যাকগ্রাউন্ড মিউজিক", isVoiceover = false)
+            viewModel.importAudioOrExtractFromVideo(uri)
+        }
+    }
+
+    val videoAudioPickerLauncher = rememberLauncherForActivityResult(
+        contract = ActivityResultContracts.PickVisualMedia()
+    ) { uri: Uri? ->
+        if (uri != null) {
+            runCatching {
+                context.contentResolver.takePersistableUriPermission(uri, Intent.FLAG_GRANT_READ_URI_PERMISSION)
+            }
+            viewModel.importAudioOrExtractFromVideo(uri, forceExtractAsVideo = true)
         }
     }
 
@@ -493,13 +519,34 @@ fun EditorScreen(
                     containerColor = StudioSurfaceElevated
                 ) {
                     DropdownMenuItem(
-                        text = { Text(if (isBangla) "ব্যাকগ্রাউন্ড মিউজিক (অটো-ডাকিং)" else "Background Music (Auto-Duck)", color = TextPrimary) },
+                        text = { Text(if (isBangla) "ফাইল থেকে অডিও (MP3/WAV/M4A)" else "Audio File (MP3/WAV/M4A)", color = TextPrimary) },
                         leadingIcon = { Icon(Icons.Default.MusicNote, null, tint = AmberDocumentary) },
                         onClick = {
                             showAudioMenu = false
-                            audioPickerLauncher.launch(arrayOf("audio/*"))
+                            audioPickerLauncher.launch(arrayOf("audio/*", "video/*"))
                         }
                     )
+                    DropdownMenuItem(
+                        text = { Text(if (isBangla) "ভিডিও থেকে অডিও নিন (Extract)" else "Extract Audio from Video", color = CyanPlayhead, fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(Icons.Default.MusicNote, null, tint = CyanPlayhead) },
+                        onClick = {
+                            showAudioMenu = false
+                            videoAudioPickerLauncher.launch(
+                                PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                            )
+                        }
+                    )
+                    val activeVideoClip = selectedClip?.takeIf { it.mediaSource?.isVideo == true }
+                    if (activeVideoClip != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (isBangla) "সিলেক্টেড ভিডিওর অডিও আলাদা করুন" else "Detach Audio from Selected Video", color = EmeraldAudio) },
+                            leadingIcon = { Icon(Icons.AutoMirrored.Filled.VolumeUp, null, tint = EmeraldAudio) },
+                            onClick = {
+                                showAudioMenu = false
+                                viewModel.extractAudioFromTimelineVideoClip(activeVideoClip.id)
+                            }
+                        )
+                    }
                     DropdownMenuItem(
                         text = { Text(if (isBangla) "ভয়েসওভার রেকর্ড (Mic)" else "Record Voiceover", color = EmeraldAudio) },
                         leadingIcon = { Icon(Icons.Default.Mic, null, tint = EmeraldAudio) },
@@ -528,19 +575,63 @@ fun EditorScreen(
             }
 
             Box(modifier = Modifier.weight(1.08f)) {
+                val activeOrSelectedTextClip = selectedClip?.takeIf { it.textConfig != null }
+                    ?: currentProject.clips.firstOrNull {
+                        it.textConfig != null && it.isActiveAt(playheadMs, currentProject.totalDurationMs)
+                    }
                 QuickCategoryPill(
                     icon = null,
-                    label = if (isBangla) "T + টেক্সট" else "T + Text",
-                    hasArrow = false,
+                    label = if (isBangla) {
+                        if (activeOrSelectedTextClip != null) "✏️ টেক্সট" else "T + টেক্সট"
+                    } else {
+                        if (activeOrSelectedTextClip != null) "✏️ Text" else "T + Text"
+                    },
+                    hasArrow = activeOrSelectedTextClip != null,
                     containerColor = Color(0xFF15203E),
                     borderColor = Color(0xFF34569E),
                     contentColor = Color(0xFF8AB4F8),
                     tag = "pill_text",
                     onClick = {
-                        viewModel.addTextClip(LowerThirdTemplate.NONE)
-                        activeToolSection = ProToolSection.TEXT_FONT
+                        if (activeOrSelectedTextClip != null) {
+                            showTextPillMenu = true
+                        } else {
+                            viewModel.addTextClip(LowerThirdTemplate.NONE)
+                            activeToolSection = ProToolSection.TEXT_FONT
+                            textEditTargetClipId = viewModel.selectedClipId.value
+                            showTextEditDialog = true
+                        }
                     }
                 )
+                DropdownMenu(
+                    expanded = showTextPillMenu,
+                    onDismissRequest = { showTextPillMenu = false },
+                    containerColor = StudioSurfaceElevated
+                ) {
+                    if (activeOrSelectedTextClip != null) {
+                        DropdownMenuItem(
+                            text = { Text(if (isBangla) "✏️ বর্তমান টেক্সট এডিট করুন" else "Edit Current Text", color = AmberDocumentary, fontWeight = FontWeight.Bold) },
+                            leadingIcon = { Icon(Icons.Default.Edit, null, tint = AmberDocumentary) },
+                            onClick = {
+                                showTextPillMenu = false
+                                viewModel.selectClip(activeOrSelectedTextClip.id)
+                                activeToolSection = ProToolSection.TEXT_FONT
+                                textEditTargetClipId = activeOrSelectedTextClip.id
+                                showTextEditDialog = true
+                            }
+                        )
+                    }
+                    DropdownMenuItem(
+                        text = { Text(if (isBangla) "+ নতুন টেক্সট যোগ করুন" else "+ Add New Text", color = CyanPlayhead, fontWeight = FontWeight.SemiBold) },
+                        leadingIcon = { Icon(Icons.Default.Add, null, tint = CyanPlayhead) },
+                        onClick = {
+                            showTextPillMenu = false
+                            viewModel.addTextClip(LowerThirdTemplate.NONE)
+                            activeToolSection = ProToolSection.TEXT_FONT
+                            textEditTargetClipId = viewModel.selectedClipId.value
+                            showTextEditDialog = true
+                        }
+                    )
+                }
             }
 
             Box(modifier = Modifier.weight(1.02f)) {
@@ -697,6 +788,12 @@ fun EditorScreen(
             onDirectGesture = { id, dx, dy, scale, rot ->
                 viewModel.updateDirectCanvasGesture(id, dx, dy, scale, rot)
             },
+            onDoubleTapTextClip = { clipId ->
+                viewModel.selectClip(clipId)
+                activeToolSection = ProToolSection.TEXT_FONT
+                textEditTargetClipId = clipId
+                showTextEditDialog = true
+            },
             modifier = Modifier
                 .fillMaxWidth()
                 .weight(0.38f)
@@ -815,6 +912,11 @@ fun EditorScreen(
                     voiceoverRecorder = viewModel.voiceoverRecorder,
                     onUpdateClip = { id, fn -> viewModel.updateClip(id, transform = fn) },
                     onSelectAudioTarget = { id -> viewModel.selectClip(id) },
+                    onSelectTextTarget = { id -> viewModel.selectClip(id) },
+                    onOpenTextEditDialog = { clipId ->
+                        textEditTargetClipId = clipId
+                        showTextEditDialog = true
+                    },
                     onOpenFloatingAnimEditor = {
                         showFloatingAnimEditor = true
                         isFloatingAnimMinimized = false
@@ -859,7 +961,21 @@ fun EditorScreen(
                             showUniversalMapStudio = true
                         }
                     },
-                    onPickAudioFile = { audioPickerLauncher.launch(arrayOf("audio/*")) },
+                    onOpenCropStudio = {
+                        if (selectedClip?.mediaSource != null) {
+                            showCropStudioDialog = true
+                        }
+                    },
+                    onPickAudioFile = { audioPickerLauncher.launch(arrayOf("audio/*", "video/*")) },
+                    onPickVideoForAudio = {
+                        videoAudioPickerLauncher.launch(
+                            PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.VideoOnly)
+                        )
+                    },
+                    onExtractSelectedVideoAudio = { clipId ->
+                        viewModel.extractAudioFromTimelineVideoClip(clipId)
+                    },
+                    isExtractingAudio = isExtractingAudio,
                     onImportCustomFont = { clipId ->
                         pendingFontClipId = clipId
                         fontPickerLauncher.launch(arrayOf("font/*", "application/x-font-ttf", "application/x-font-otf", "application/octet-stream", "*/*"))
@@ -923,7 +1039,7 @@ fun EditorScreen(
                             micPermissionLauncher.launch(Manifest.permission.RECORD_AUDIO)
                         }
                     }
-                    TrackType.MUSIC -> audioPickerLauncher.launch(arrayOf("audio/*"))
+                    TrackType.MUSIC -> audioPickerLauncher.launch(arrayOf("audio/*", "video/*"))
                 }
             },
             modifier = Modifier
@@ -947,8 +1063,65 @@ fun EditorScreen(
                 }
                 activeToolSection = next
             },
-            onQuickAddText = { viewModel.addTextClip(LowerThirdTemplate.NONE) }
+            onQuickAddText = {
+                val activeText = currentProject.clips.firstOrNull {
+                    it.textConfig != null && it.isActiveAt(playheadMs, currentProject.totalDurationMs)
+                } ?: currentProject.clips.firstOrNull { it.textConfig != null }
+                if (activeText != null) {
+                    viewModel.selectClip(activeText.id)
+                } else {
+                    viewModel.addTextClip(LowerThirdTemplate.NONE)
+                    textEditTargetClipId = viewModel.selectedClipId.value
+                    showTextEditDialog = true
+                }
+            }
         )
+        }
+
+        if (isExtractingAudio || audioStatusMessage != null) {
+            Surface(
+                color = StudioSurfaceElevated,
+                shape = RoundedCornerShape(14.dp),
+                border = BorderStroke(1.dp, if (isExtractingAudio) CyanPlayhead else EmeraldAudio),
+                modifier = Modifier
+                    .align(Alignment.TopCenter)
+                    .windowInsetsPadding(WindowInsets.safeDrawing)
+                    .padding(top = 48.dp, start = 16.dp, end = 16.dp)
+                    .testTag("audio_extraction_status_banner")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp)
+                ) {
+                    if (isExtractingAudio) {
+                        CircularProgressIndicator(
+                            color = CyanPlayhead,
+                            strokeWidth = 2.dp,
+                            modifier = Modifier.size(16.dp)
+                        )
+                        Text(
+                            text = if (isBangla) "ভিডিও থেকে অডিও আলাদা করা হচ্ছে..." else "Extracting audio from video...",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = CyanPlayhead
+                        )
+                    } else if (audioStatusMessage != null) {
+                        Icon(Icons.Default.MusicNote, contentDescription = null, tint = EmeraldAudio, modifier = Modifier.size(16.dp))
+                        Text(
+                            text = audioStatusMessage ?: "",
+                            style = MaterialTheme.typography.labelMedium,
+                            color = TextPrimary,
+                            modifier = Modifier.weight(1f, fill = false)
+                        )
+                        IconButton(
+                            onClick = { viewModel.dismissAudioStatusMessage() },
+                            modifier = Modifier.size(28.dp)
+                        ) {
+                            Icon(Icons.Default.Close, contentDescription = "Dismiss", tint = TextSecondary, modifier = Modifier.size(15.dp))
+                        }
+                    }
+                }
+            }
         }
 
         if (showFloatingAnimEditor && selectedClip != null) {
@@ -1058,6 +1231,35 @@ fun EditorScreen(
             )
         }
 
+        if (showTextEditDialog) {
+            val targetTextClip = currentProject.clips.firstOrNull {
+                it.id == (textEditTargetClipId ?: selectedClipId) && it.textConfig != null
+            } ?: currentProject.clips.firstOrNull {
+                it.textConfig != null && it.isActiveAt(playheadMs, currentProject.totalDurationMs)
+            } ?: currentProject.clips.firstOrNull { it.textConfig != null }
+            if (targetTextClip != null) {
+                TextEditStudioDialog(
+                    clip = targetTextClip,
+                    isBangla = isBangla,
+                    onDismiss = { showTextEditDialog = false },
+                    onApply = { updatedCfg ->
+                        viewModel.updateClip(targetTextClip.id) {
+                            it.copy(
+                                title = updatedCfg.text.take(20).ifBlank { "টেক্সট" },
+                                textConfig = updatedCfg
+                            )
+                        }
+                        showTextEditDialog = false
+                    },
+                    onAddNewTextClip = {
+                        viewModel.addTextClip(LowerThirdTemplate.NONE)
+                        textEditTargetClipId = viewModel.selectedClipId.value
+                        activeToolSection = ProToolSection.TEXT_FONT
+                    }
+                )
+            }
+        }
+
         if (showFullscreenPreview) {
             BackHandler { showFullscreenPreview = false }
             Box(
@@ -1149,6 +1351,19 @@ fun EditorScreen(
             onResyncAll = { viewModel.resyncAllMediaDurations() },
             onSeekTo = { ms -> viewModel.seekTo(ms) },
             onDismiss = { showTimelineSyncDialog = false }
+        )
+    }
+
+    if (showCropStudioDialog && selectedClip != null && selectedClip.mediaSource != null) {
+        CropStudioDialog(
+            clip = selectedClip,
+            playheadMs = playheadMs,
+            isBangla = isBangla,
+            onDismiss = { showCropStudioDialog = false },
+            onApply = { updatedCrop ->
+                viewModel.updateClip(selectedClip.id) { it.copy(cropConfig = updatedCrop) }
+                showCropStudioDialog = false
+            }
         )
     }
 

@@ -1,8 +1,13 @@
 package com.example.ui.editor
 
 import android.graphics.Bitmap
+import android.graphics.BitmapFactory
 import android.graphics.Matrix as AndroidMatrix
+import android.graphics.Paint as AndroidPaint
+import android.graphics.Rect as AndroidRect
+import android.graphics.RectF as AndroidRectF
 import android.graphics.SurfaceTexture
+import android.media.ExifInterface
 import android.media.MediaMetadataRetriever
 import android.media.MediaPlayer
 import android.media.PlaybackParams
@@ -36,6 +41,7 @@ import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.GenericShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Edit
 import androidx.compose.material.icons.filled.GraphicEq
 import androidx.compose.material.icons.filled.Lock
 import androidx.compose.material.icons.filled.Speed
@@ -43,11 +49,13 @@ import androidx.compose.material3.Icon
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
+import androidx.compose.material3.minimumInteractiveComponentSize
 import androidx.compose.runtime.Composable
 import androidx.compose.runtime.DisposableEffect
 import androidx.compose.runtime.LaunchedEffect
 import androidx.compose.runtime.getValue
 import androidx.compose.runtime.key
+import androidx.compose.runtime.mutableIntStateOf
 import androidx.compose.runtime.mutableStateOf
 import androidx.compose.runtime.produceState
 import androidx.compose.runtime.remember
@@ -55,6 +63,7 @@ import androidx.compose.runtime.rememberUpdatedState
 import androidx.compose.runtime.setValue
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.alpha
 import androidx.compose.ui.draw.blur
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.draw.clipToBounds
@@ -62,6 +71,7 @@ import androidx.compose.ui.draw.drawWithContent
 import androidx.compose.ui.geometry.CornerRadius
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Rect
+import androidx.compose.ui.geometry.RoundRect
 import androidx.compose.ui.geometry.Size
 import androidx.compose.ui.graphics.BlendMode
 import androidx.compose.ui.graphics.Brush
@@ -75,6 +85,7 @@ import androidx.compose.ui.graphics.Shape
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.StrokeJoin
 import androidx.compose.ui.graphics.TransformOrigin
+import androidx.compose.ui.graphics.asAndroidColorFilter
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.graphics.drawscope.drawIntoCanvas
@@ -84,6 +95,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.platform.testTag
 import androidx.compose.ui.res.painterResource
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.TextStyle
@@ -92,6 +104,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.text.withStyle
+import androidx.compose.ui.unit.Density
 import androidx.compose.ui.unit.IntOffset
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
@@ -111,6 +124,7 @@ import com.example.domain.model.BorderConfig
 import com.example.domain.model.BorderShapeStyle
 import com.example.domain.model.ChartPaletteTheme
 import com.example.domain.model.ComparisonChartConfig
+import com.example.domain.model.CropConfig
 import com.example.domain.model.InvestigativeDocConfig
 import com.example.domain.model.InvestigativeToolType
 import com.example.domain.model.LowerThirdTemplate
@@ -122,6 +136,7 @@ import com.example.domain.model.MediaSource
 import com.example.domain.model.StudioFontOption
 import com.example.domain.model.StudioProject
 import com.example.domain.model.StudioTextAlign
+import com.example.domain.model.TextLiveEffect
 import com.example.domain.model.TimelineClip
 import com.example.domain.model.TrackType
 import com.example.domain.model.VfxConfig
@@ -151,7 +166,8 @@ fun PreviewCanvas(
     modifier: Modifier = Modifier,
     isPlaying: Boolean = false,
     bypassAnimationPreview: Boolean = false,
-    previewDraftClip: TimelineClip? = null
+    previewDraftClip: TimelineClip? = null,
+    onDoubleTapTextClip: (String) -> Unit = {}
 ) {
     val trackLayerMap = project.trackLayers.associateBy { it.trackType }
 
@@ -279,8 +295,9 @@ fun PreviewCanvas(
                     clip.colorGrade
                 }
 
+                val densityObj = LocalDensity.current
                 val maskShape = buildMaskShape(clip.maskConfig)
-                val borderClipShape = buildBorderClipShape(clip.borderConfig)
+                val borderClipShape = buildBorderClipShape(clip.borderConfig, densityObj)
                 val wipeShape = if (xform.clipWipe < 0.99f) {
                     GenericShape { sz, _ -> addRect(Rect(0f, 0f, sz.width * xform.clipWipe, sz.height)) }
                 } else null
@@ -362,20 +379,69 @@ fun PreviewCanvas(
                                 }
                             }
                         }
-                        .pointerInput(clip.id, previewDraftClip?.id) {
-                            detectTapGestures {
-                                if (clip.id != previewDraftClip?.id) {
-                                    onSelectClip(clip.id)
+                        .pointerInput(clip.id, previewDraftClip?.id, clip.textConfig != null) {
+                            detectTapGestures(
+                                onTap = {
+                                    if (clip.id != previewDraftClip?.id) {
+                                        onSelectClip(clip.id)
+                                    }
+                                },
+                                onDoubleTap = {
+                                    if (clip.id != previewDraftClip?.id && clip.textConfig != null) {
+                                        onSelectClip(clip.id)
+                                        onDoubleTapTextClip(clip.id)
+                                    }
                                 }
-                            }
+                            )
                         },
                     contentAlignment = Alignment.Center
                 ) {
-                    // Inner container optionally clipped by enclosed geometric border
+                    var knownMediaW by remember(clip.id, clip.mediaSource?.uriString, clip.mediaSource?.drawableName) {
+                        mutableIntStateOf(clip.mediaSource?.sourceWidth ?: 0)
+                    }
+                    var knownMediaH by remember(clip.id, clip.mediaSource?.uriString, clip.mediaSource?.drawableName) {
+                        mutableIntStateOf(clip.mediaSource?.sourceHeight ?: 0)
+                    }
+                    val activeCrop = clip.cropConfig.normalized()
+                    val activeFrameSizeDp = if (
+                        clip.mediaSource != null &&
+                        activeCrop.isActive &&
+                        !activeCrop.fillFrame &&
+                        knownMediaW > 0 &&
+                        knownMediaH > 0
+                    ) {
+                        val cropW = (activeCrop.right - activeCrop.left).coerceAtLeast(0.05f) * knownMediaW
+                        val cropH = (activeCrop.bottom - activeCrop.top).coerceAtLeast(0.05f) * knownMediaH
+                        val cropAspect = (cropW / cropH).coerceIn(0.15f, 8f)
+                        val canvasAspect = (canvasWidthPx / canvasHeightPx.coerceAtLeast(1f)).coerceAtLeast(0.1f)
+                        val fitW = if (cropAspect > canvasAspect) canvasWidthPx else canvasHeightPx * cropAspect
+                        val fitH = if (cropAspect > canvasAspect) canvasWidthPx / cropAspect else canvasHeightPx
+                        with(densityObj) { Pair(fitW.toDp(), fitH.toDp()) }
+                    } else null
+
+                    val frameSizeModifier = if (activeFrameSizeDp != null) {
+                        Modifier.size(activeFrameSizeDp.first, activeFrameSizeDp.second)
+                    } else {
+                        Modifier.fillMaxSize()
+                    }
+
+                    // Inner container strictly masked inside active border shape (DstIn + Offscreen prevents TextureView & edge bleed)
                     Box(
-                        modifier = Modifier
-                            .fillMaxSize()
-                            .then(if (borderClipShape != null) Modifier.clip(borderClipShape) else Modifier)
+                        modifier = frameSizeModifier
+                            .then(
+                                if (clip.borderConfig.style != BorderShapeStyle.NONE) {
+                                    Modifier
+                                        .graphicsLayer { compositingStrategy = CompositingStrategy.Offscreen }
+                                        .drawWithContent {
+                                            drawContent()
+                                            val clipPath = buildBorderComposePath(clip.borderConfig, size, this)
+                                            drawPath(path = clipPath, color = Color.Black, blendMode = BlendMode.DstIn)
+                                        }
+                                        .then(if (borderClipShape != null) Modifier.clip(borderClipShape) else Modifier)
+                                } else {
+                                    Modifier
+                                }
+                            )
                             .then(blurMod),
                         contentAlignment = Alignment.Center
                     ) {
@@ -384,12 +450,19 @@ fun PreviewCanvas(
                             RenderMediaSource(
                                 clipId = clip.id,
                                 src = src,
+                                cropConfig = activeCrop,
                                 playheadLocalMs = clip.computeSourcePositionMs(playheadMs),
                                 isPlaying = isPlaying,
                                 playbackSpeed = clipSpeedAtPlayhead,
                                 colorFilter = ColorFilter.colorMatrix(ColorGradingEngine.buildComposeColorMatrix(effectiveGrade)),
                                 chromaKeyEnabled = effectiveGrade.chromaKeyEnabled,
                                 chromaKeyStrength = effectiveGrade.chromaKeyStrength,
+                                onMediaDimensions = { w, h ->
+                                    if (w > 0 && h > 0 && (knownMediaW != w || knownMediaH != h)) {
+                                        knownMediaW = w
+                                        knownMediaH = h
+                                    }
+                                },
                                 modifier = Modifier.fillMaxSize()
                             )
                         }
@@ -470,22 +543,30 @@ fun PreviewCanvas(
                             )
                         }
 
-                        // 6. Text / Documentary Lower Third Overlay with all 16 Text Animations
+                        // 6. Text / Documentary Lower Third Overlay with all Live Effects & Animations
                         clip.textConfig?.let {
                             TextAndLowerThirdOverlay(
                                 clip = clip,
                                 playheadMs = playheadMs,
                                 xform = xform,
-                                isSelected = isSelected
+                                isSelected = isSelected,
+                                canvasWidthPx = canvasWidthPx,
+                                densityVal = densityVal,
+                                onEditTextClip = {
+                                    if (clip.id != previewDraftClip?.id) {
+                                        onSelectClip(clip.id)
+                                        onDoubleTapTextClip(clip.id)
+                                    }
+                                }
                             )
                         }
                     }
 
-                    // 7. Geometric Border Frame Overlay
+                    // 7. Geometric Border Frame Overlay aligned to active frame bounds
                     if (clip.borderConfig.style != BorderShapeStyle.NONE) {
                         BorderShapeOverlay(
                             border = clip.borderConfig,
-                            modifier = Modifier.fillMaxSize()
+                            modifier = frameSizeModifier
                         )
                     }
 
@@ -543,9 +624,16 @@ fun PreviewCanvas(
                 }
             }
 
-            // Adjustment Glow & Vignette pass
-            val vig = if (hasAdjustment) activeAdjustment.vignette else 0.10f
-            val glow = if (hasAdjustment) activeAdjustment.glow else 0f
+            // Adjustment + Clip Lumetri Glow & Vignette pass
+            val activeVideoGrade = activeVideo?.colorGrade
+            val vig = maxOf(
+                if (hasAdjustment) activeAdjustment.vignette else 0.10f,
+                activeVideoGrade?.vignette ?: 0f
+            )
+            val glow = maxOf(
+                if (hasAdjustment) activeAdjustment.glow else 0f,
+                activeVideoGrade?.glow ?: 0f
+            )
             if (glow > 0.02f) {
                 Canvas(modifier = Modifier.fillMaxSize()) {
                     drawRect(
@@ -690,12 +778,14 @@ fun PreviewCanvas(
 private fun RenderMediaSource(
     clipId: String,
     src: MediaSource,
+    cropConfig: CropConfig = CropConfig(),
     playheadLocalMs: Long,
     isPlaying: Boolean,
     playbackSpeed: Float,
     colorFilter: ColorFilter,
     chromaKeyEnabled: Boolean = false,
     chromaKeyStrength: Float = 0.45f,
+    onMediaDimensions: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -704,45 +794,47 @@ private fun RenderMediaSource(
             VideoSurfacePreview(
                 clipId = clipId,
                 uriString = src.uriString,
+                cropConfig = cropConfig,
                 playheadLocalMs = playheadLocalMs,
                 isPlaying = isPlaying,
                 playbackSpeed = playbackSpeed,
+                onVideoDimensions = onMediaDimensions,
                 modifier = modifier
             )
         } else if (src.isVideo) {
             VideoFramePreview(
                 uriString = src.uriString,
+                cropConfig = cropConfig,
                 playheadLocalMs = playheadLocalMs,
                 colorFilter = colorFilter,
                 chromaKeyEnabled = true,
                 chromaKeyStrength = chromaKeyStrength,
+                onDimensions = onMediaDimensions,
                 modifier = modifier
             )
-        } else if (chromaKeyEnabled) {
-            val keyedBmp by produceState<Bitmap?>(initialValue = null, src.uriString, chromaKeyStrength) {
+        } else if (chromaKeyEnabled || cropConfig.isActive) {
+            val loadedBmp by produceState<Bitmap?>(
+                initialValue = null,
+                src.uriString,
+                chromaKeyEnabled,
+                chromaKeyStrength
+            ) {
                 value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
-                    runCatching {
-                        context.contentResolver.openInputStream(Uri.parse(src.uriString))?.use { stream ->
-                            val raw = android.graphics.BitmapFactory.decodeStream(stream) ?: return@use null
-                            val maxDim = 720
-                            val scale = minOf(1f, maxDim.toFloat() / maxOf(raw.width, raw.height).coerceAtLeast(1))
-                            val resized = if (scale < 0.99f) {
-                                Bitmap.createScaledBitmap(raw, (raw.width * scale).toInt().coerceAtLeast(1), (raw.height * scale).toInt().coerceAtLeast(1), true).also {
-                                    if (it !== raw) raw.recycle()
-                                }
-                            } else raw
-                            TransitionAndChromaEngine.applyGreenScreenChromaKey(resized, chromaKeyStrength).also {
-                                if (resized !== it) resized.recycle()
-                            }
+                    val decoded = decodeUriImageForPreview(context, src.uriString, maxDim = 1440) ?: return@withContext null
+                    onMediaDimensions(decoded.width, decoded.height)
+                    if (chromaKeyEnabled) {
+                        TransitionAndChromaEngine.applyGreenScreenChromaKey(decoded, chromaKeyStrength).also {
+                            if (decoded !== it) decoded.recycle()
                         }
-                    }.getOrNull()
+                    } else {
+                        decoded
+                    }
                 }
             }
-            if (keyedBmp != null) {
-                Image(
-                    bitmap = keyedBmp!!.asImageBitmap(),
-                    contentDescription = src.label,
-                    contentScale = ContentScale.Crop,
+            if (loadedBmp != null && !loadedBmp!!.isRecycled) {
+                CroppedBitmapImage(
+                    bitmap = loadedBmp!!,
+                    cropConfig = cropConfig,
                     colorFilter = colorFilter,
                     modifier = modifier
                 )
@@ -750,7 +842,7 @@ private fun RenderMediaSource(
                 AsyncImage(
                     model = Uri.parse(src.uriString),
                     contentDescription = src.label,
-                    contentScale = ContentScale.Crop,
+                    contentScale = if (cropConfig.isActive && !cropConfig.fillFrame) ContentScale.Fit else ContentScale.Crop,
                     colorFilter = colorFilter,
                     modifier = modifier
                 )
@@ -765,15 +857,160 @@ private fun RenderMediaSource(
             )
         }
     } else if (src.drawableName != null) {
-        Image(
-            painter = painterResource(id = VideoExportEngine.resolveDrawableId(src.drawableName)),
-            contentDescription = src.label,
-            contentScale = ContentScale.Crop,
-            colorFilter = colorFilter,
-            modifier = modifier
-        )
+        if (cropConfig.isActive) {
+            val resId = VideoExportEngine.resolveDrawableId(src.drawableName)
+            val drawBmp = remember(resId) {
+                BitmapFactory.decodeResource(context.resources, resId)
+            }
+            if (drawBmp != null && !drawBmp.isRecycled) {
+                LaunchedEffect(drawBmp) {
+                    onMediaDimensions(drawBmp.width, drawBmp.height)
+                }
+                CroppedBitmapImage(
+                    bitmap = drawBmp,
+                    cropConfig = cropConfig,
+                    colorFilter = colorFilter,
+                    modifier = modifier
+                )
+            } else {
+                Image(
+                    painter = painterResource(id = resId),
+                    contentDescription = src.label,
+                    contentScale = ContentScale.Crop,
+                    colorFilter = colorFilter,
+                    modifier = modifier
+                )
+            }
+        } else {
+            Image(
+                painter = painterResource(id = VideoExportEngine.resolveDrawableId(src.drawableName)),
+                contentDescription = src.label,
+                contentScale = ContentScale.Crop,
+                colorFilter = colorFilter,
+                modifier = modifier
+            )
+        }
     } else {
         Box(modifier = modifier.background(StudioSurface))
+    }
+}
+
+@Composable
+private fun CroppedBitmapImage(
+    bitmap: Bitmap,
+    cropConfig: CropConfig,
+    colorFilter: ColorFilter,
+    modifier: Modifier = Modifier
+) {
+    val srcRect = remember { AndroidRect() }
+    val dstRect = remember { AndroidRectF() }
+    val paint = remember { AndroidPaint(AndroidPaint.ANTI_ALIAS_FLAG or AndroidPaint.FILTER_BITMAP_FLAG) }
+    val androidFilter = remember(colorFilter) { colorFilter.asAndroidColorFilter() }
+
+    Canvas(modifier = modifier.clipToBounds()) {
+        if (bitmap.isRecycled || size.width <= 1f || size.height <= 1f) return@Canvas
+        computeMediaCropRects(
+            srcW = bitmap.width,
+            srcH = bitmap.height,
+            dstW = size.width,
+            dstH = size.height,
+            crop = cropConfig,
+            outSrc = srcRect,
+            outDst = dstRect
+        )
+        paint.colorFilter = androidFilter
+        drawIntoCanvas { canvas ->
+            canvas.nativeCanvas.drawBitmap(bitmap, srcRect, dstRect, paint)
+        }
+    }
+}
+
+internal fun decodeUriImageForPreview(context: android.content.Context, uriString: String, maxDim: Int = 1440): Bitmap? {
+    return runCatching {
+        val uri = Uri.parse(uriString)
+        val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+        context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, bounds)
+        }
+        var sampleSize = 1
+        val maxEdge = maxOf(bounds.outWidth, bounds.outHeight)
+        while (maxEdge / sampleSize > maxDim * 2) {
+            sampleSize *= 2
+        }
+        val opts = BitmapFactory.Options().apply { inSampleSize = sampleSize }
+        val decoded = context.contentResolver.openInputStream(uri)?.use { stream ->
+            BitmapFactory.decodeStream(stream, null, opts)
+        } ?: return null
+
+        val orientation = runCatching {
+            context.contentResolver.openInputStream(uri)?.use { exifStream ->
+                ExifInterface(exifStream).getAttributeInt(
+                    ExifInterface.TAG_ORIENTATION,
+                    ExifInterface.ORIENTATION_NORMAL
+                )
+            } ?: ExifInterface.ORIENTATION_NORMAL
+        }.getOrDefault(ExifInterface.ORIENTATION_NORMAL)
+
+        val degrees = when (orientation) {
+            ExifInterface.ORIENTATION_ROTATE_90 -> 90f
+            ExifInterface.ORIENTATION_ROTATE_180 -> 180f
+            ExifInterface.ORIENTATION_ROTATE_270 -> 270f
+            else -> 0f
+        }
+        if (degrees != 0f) {
+            val mat = AndroidMatrix().apply { postRotate(degrees) }
+            val rotated = Bitmap.createBitmap(decoded, 0, 0, decoded.width, decoded.height, mat, true)
+            if (rotated !== decoded) decoded.recycle()
+            rotated
+        } else {
+            decoded
+        }
+    }.getOrNull()
+}
+
+internal fun computeMediaCropRects(
+    srcW: Int,
+    srcH: Int,
+    dstW: Float,
+    dstH: Float,
+    crop: CropConfig,
+    outSrc: AndroidRect,
+    outDst: AndroidRectF
+) {
+    if (srcW <= 0 || srcH <= 0 || dstW <= 0f || dstH <= 0f) {
+        outSrc.set(0, 0, srcW.coerceAtLeast(1), srcH.coerceAtLeast(1))
+        outDst.set(0f, 0f, dstW.coerceAtLeast(1f), dstH.coerceAtLeast(1f))
+        return
+    }
+    val c = crop.normalized()
+    val cl = (srcW * c.left).roundToInt().coerceIn(0, (srcW - 2).coerceAtLeast(0))
+    val ct = (srcH * c.top).roundToInt().coerceIn(0, (srcH - 2).coerceAtLeast(0))
+    val cr = (srcW * c.right).roundToInt().coerceIn((cl + 2).coerceAtMost(srcW), srcW)
+    val cb = (srcH * c.bottom).roundToInt().coerceIn((ct + 2).coerceAtMost(srcH), srcH)
+    val cropW = (cr - cl).coerceAtLeast(1)
+    val cropH = (cb - ct).coerceAtLeast(1)
+    val dstAspect = dstW / dstH
+
+    if (!c.isActive || c.fillFrame) {
+        val cropAspect = cropW.toFloat() / cropH.toFloat()
+        if (cropAspect > dstAspect) {
+            val fitW = (cropH * dstAspect).roundToInt().coerceIn(1, cropW)
+            val left = cl + (cropW - fitW) / 2
+            outSrc.set(left, ct, left + fitW, cb)
+        } else {
+            val fitH = (cropW / dstAspect).roundToInt().coerceIn(1, cropH)
+            val top = ct + (cropH - fitH) / 2
+            outSrc.set(cl, top, cr, top + fitH)
+        }
+        outDst.set(0f, 0f, dstW, dstH)
+    } else {
+        outSrc.set(cl, ct, cr, cb)
+        val scale = minOf(dstW / cropW.toFloat(), dstH / cropH.toFloat())
+        val dw = cropW * scale
+        val dh = cropH * scale
+        val dl = (dstW - dw) * 0.5f
+        val dt = (dstH - dh) * 0.5f
+        outDst.set(dl, dt, dl + dw, dt + dh)
     }
 }
 
@@ -1252,56 +1489,72 @@ private fun rememberChartBars(config: ComparisonChartConfig) =
         .take(config.barCount.coerceIn(0, 100))
         .let { list -> if (config.sortDescending) list.sortedByDescending { it.value } else list }
 
-private fun buildBorderClipShape(border: BorderConfig): Shape? {
+private fun computeBorderInsets(border: BorderConfig, size: Size, density: Density): FloatArray {
+    val strokePx = with(density) { border.thicknessDp.dp.toPx() }.coerceIn(1.5f, 36f)
+    val minPad = if (border.style == BorderShapeStyle.NONE) 0f else strokePx * 0.5f
     val inset = border.insetPercent.coerceIn(0f, 0.25f)
-    return when (border.style) {
-        BorderShapeStyle.ROUNDED_CINEMA -> GenericShape { size, _ ->
-            val ix = size.width * inset
-            val iy = size.height * inset
-            val r = minOf(size.width, size.height) * 0.06f + border.cornerRadiusDp
-            addRoundRect(
-                androidx.compose.ui.geometry.RoundRect(
-                    rect = Rect(ix, iy, size.width - ix, size.height - iy),
-                    cornerRadius = CornerRadius(r, r)
-                )
-            )
-        }
-        BorderShapeStyle.CHAMFERED_OCTAGON -> GenericShape { size, _ ->
-            val ix = size.width * inset
-            val iy = size.height * inset
-            val l = ix; val t = iy; val r = size.width - ix; val b = size.height - iy
-            val cut = minOf(r - l, b - t) * 0.12f
-            moveTo(l + cut, t); lineTo(r - cut, t); lineTo(r, t + cut); lineTo(r, b - cut)
-            lineTo(r - cut, b); lineTo(l + cut, b); lineTo(l, b - cut); lineTo(l, t + cut)
-            close()
-        }
-        BorderShapeStyle.DIAMOND_FRAME -> GenericShape { size, _ ->
-            val ix = size.width * inset
-            val iy = size.height * inset
-            val cx = size.width / 2f; val cy = size.height / 2f
-            moveTo(cx, iy); lineTo(size.width - ix, cy); lineTo(cx, size.height - iy); lineTo(ix, cy)
-            close()
-        }
-        BorderShapeStyle.HEXAGON_FRAME -> GenericShape { size, _ ->
-            val ix = size.width * inset; val iy = size.height * inset
-            val cx = size.width / 2f; val cy = size.height / 2f
-            val rx = (size.width - 2 * ix) * 0.48f
-            val ry = (size.height - 2 * iy) * 0.48f
-            for (i in 0 until 6) {
-                val angle = (PI / 3.0) * i - PI / 2.0
-                val px = cx + (rx * cos(angle)).toFloat()
-                val py = cy + (ry * sin(angle)).toFloat()
-                if (i == 0) moveTo(px, py) else lineTo(px, py)
+    val ix = maxOf(size.width * inset, minPad).coerceAtMost(size.width * 0.38f)
+    val iy = maxOf(size.height * inset, minPad).coerceAtMost(size.height * 0.38f)
+    return floatArrayOf(ix, iy, (size.width - ix).coerceAtLeast(ix + 2f), (size.height - iy).coerceAtLeast(iy + 2f), strokePx)
+}
+
+private fun buildBorderComposePath(border: BorderConfig, size: Size, density: Density): Path {
+    val (l, t, r, b, _) = computeBorderInsets(border, size, density)
+    val w = (r - l).coerceAtLeast(4f)
+    val h = (b - t).coerceAtLeast(4f)
+    val cx = (l + r) * 0.5f
+    val cy = (t + b) * 0.5f
+    val cornerPx = with(density) { border.cornerRadiusDp.dp.toPx() }
+
+    return Path().apply {
+        when (border.style) {
+            BorderShapeStyle.NONE -> addRect(Rect(0f, 0f, size.width, size.height))
+            BorderShapeStyle.RECT_SOLID,
+            BorderShapeStyle.DOUBLE_FRAME,
+            BorderShapeStyle.TECH_BRACKETS -> {
+                addRect(Rect(l, t, r, b))
             }
-            close()
+            BorderShapeStyle.ROUNDED_CINEMA -> {
+                val rad = (minOf(w, h) * 0.06f + cornerPx).coerceAtMost(minOf(w, h) * 0.48f)
+                addRoundRect(RoundRect(Rect(l, t, r, b), CornerRadius(rad, rad)))
+            }
+            BorderShapeStyle.NEON_DASHED -> {
+                val rad = cornerPx.coerceAtMost(minOf(w, h) * 0.48f)
+                addRoundRect(RoundRect(Rect(l, t, r, b), CornerRadius(rad, rad)))
+            }
+            BorderShapeStyle.CHAMFERED_OCTAGON -> {
+                val cut = minOf(w, h) * 0.12f
+                moveTo(l + cut, t); lineTo(r - cut, t); lineTo(r, t + cut); lineTo(r, b - cut)
+                lineTo(r - cut, b); lineTo(l + cut, b); lineTo(l, b - cut); lineTo(l, t + cut)
+                close()
+            }
+            BorderShapeStyle.DIAMOND_FRAME -> {
+                moveTo(cx, t); lineTo(r, cy); lineTo(cx, b); lineTo(l, cy)
+                close()
+            }
+            BorderShapeStyle.HEXAGON_FRAME -> {
+                val rx = w * 0.48f
+                val ry = h * 0.48f
+                for (i in 0 until 6) {
+                    val angle = (PI / 3.0) * i - PI / 2.0
+                    val px = cx + (rx * cos(angle)).toFloat()
+                    val py = cy + (ry * sin(angle)).toFloat()
+                    if (i == 0) moveTo(px, py) else lineTo(px, py)
+                }
+                close()
+            }
+            BorderShapeStyle.CIRCLE_PORTRAIT -> {
+                val rad = minOf(w, h) * 0.47f
+                addOval(Rect(cx - rad, cy - rad, cx + rad, cy + rad))
+            }
         }
-        BorderShapeStyle.CIRCLE_PORTRAIT -> GenericShape { size, _ ->
-            val ix = size.width * inset; val iy = size.height * inset
-            val r = minOf(size.width - 2 * ix, size.height - 2 * iy) * 0.47f
-            val cx = size.width / 2f; val cy = size.height / 2f
-            addOval(Rect(cx - r, cy - r, cx + r, cy + r))
-        }
-        else -> null
+    }
+}
+
+private fun buildBorderClipShape(border: BorderConfig, density: Density): Shape? {
+    if (border.style == BorderShapeStyle.NONE) return null
+    return GenericShape { size, _ ->
+        addPath(buildBorderComposePath(border, size, density))
     }
 }
 
@@ -1313,14 +1566,11 @@ private fun BorderShapeOverlay(
     val primaryCol = Color(border.colorHex)
     val secondaryCol = Color(border.secondaryColorHex)
     Canvas(modifier = modifier) {
-        val ix = size.width * border.insetPercent.coerceIn(0f, 0.25f)
-        val iy = size.height * border.insetPercent.coerceIn(0f, 0.25f)
-        val l = ix; val t = iy; val r = size.width - ix; val b = size.height - iy
+        val (l, t, r, b, strokePx) = computeBorderInsets(border, size, this)
         val w = (r - l).coerceAtLeast(4f)
         val h = (b - t).coerceAtLeast(4f)
-        val cx = size.width / 2f; val cy = size.height / 2f
-        val strokePx = border.thicknessDp.dp.toPx().coerceIn(1.5f, 36f)
         val glowAlpha = (border.glowRadius / 24f).coerceIn(0f, 0.55f)
+        val borderPath = buildBorderComposePath(border, size, this)
 
         fun strokeGlowOrSolid(drawOp: (Color, Float) -> Unit) {
             if (glowAlpha > 0.04f) {
@@ -1331,13 +1581,14 @@ private fun BorderShapeOverlay(
 
         when (border.style) {
             BorderShapeStyle.NONE -> Unit
-            BorderShapeStyle.RECT_SOLID -> strokeGlowOrSolid { col, sw ->
-                drawRect(col, Offset(l, t), Size(w, h), style = Stroke(sw))
-            }
-            BorderShapeStyle.ROUNDED_CINEMA -> {
-                val rad = minOf(w, h) * 0.06f + border.cornerRadiusDp
+            BorderShapeStyle.RECT_SOLID,
+            BorderShapeStyle.ROUNDED_CINEMA,
+            BorderShapeStyle.CHAMFERED_OCTAGON,
+            BorderShapeStyle.DIAMOND_FRAME,
+            BorderShapeStyle.HEXAGON_FRAME,
+            BorderShapeStyle.CIRCLE_PORTRAIT -> {
                 strokeGlowOrSolid { col, sw ->
-                    drawRoundRect(col, Offset(l, t), Size(w, h), CornerRadius(rad, rad), style = Stroke(sw))
+                    drawPath(borderPath, col, style = Stroke(sw, join = StrokeJoin.Round, cap = StrokeCap.Round))
                 }
             }
             BorderShapeStyle.DOUBLE_FRAME -> {
@@ -1363,40 +1614,12 @@ private fun BorderShapeOverlay(
                     drawLine(col, Offset(r, b), Offset(r, b - arm), sw, StrokeCap.Round)
                 }
             }
-            BorderShapeStyle.CHAMFERED_OCTAGON -> {
-                val cut = minOf(w, h) * 0.12f
-                val path = Path().apply {
-                    moveTo(l + cut, t); lineTo(r - cut, t); lineTo(r, t + cut); lineTo(r, b - cut)
-                    lineTo(r - cut, b); lineTo(l + cut, b); lineTo(l, b - cut); lineTo(l, t + cut); close()
-                }
-                strokeGlowOrSolid { col, sw -> drawPath(path, col, style = Stroke(sw, join = StrokeJoin.Round)) }
-            }
-            BorderShapeStyle.DIAMOND_FRAME -> {
-                val path = Path().apply {
-                    moveTo(cx, t); lineTo(r, cy); lineTo(cx, b); lineTo(l, cy); close()
-                }
-                strokeGlowOrSolid { col, sw -> drawPath(path, col, style = Stroke(sw, join = StrokeJoin.Round)) }
-            }
-            BorderShapeStyle.HEXAGON_FRAME -> {
-                val rx = w * 0.48f; val ry = h * 0.48f
-                val path = Path().apply {
-                    for (i in 0 until 6) {
-                        val angle = (PI / 3.0) * i - PI / 2.0
-                        val px = cx + (rx * cos(angle)).toFloat()
-                        val py = cy + (ry * sin(angle)).toFloat()
-                        if (i == 0) moveTo(px, py) else lineTo(px, py)
-                    }
-                    close()
-                }
-                strokeGlowOrSolid { col, sw -> drawPath(path, col, style = Stroke(sw, join = StrokeJoin.Round)) }
-            }
-            BorderShapeStyle.CIRCLE_PORTRAIT -> {
-                val rad = minOf(w, h) * 0.47f
-                strokeGlowOrSolid { col, sw -> drawCircle(col, radius = rad, center = Offset(cx, cy), style = Stroke(sw)) }
-            }
             BorderShapeStyle.NEON_DASHED -> {
-                val rad = border.cornerRadiusDp.dp.toPx()
+                val rad = border.cornerRadiusDp.dp.toPx().coerceAtMost(minOf(w, h) * 0.48f)
                 val dash = PathEffect.dashPathEffect(floatArrayOf(strokePx * 3.5f, strokePx * 2f), 0f)
+                if (glowAlpha > 0.04f) {
+                    drawRoundRect(secondaryCol.copy(alpha = glowAlpha), Offset(l, t), Size(w, h), CornerRadius(rad, rad), style = Stroke(strokePx * 2.1f, pathEffect = dash))
+                }
                 drawRoundRect(primaryCol, Offset(l, t), Size(w, h), CornerRadius(rad, rad), style = Stroke(strokePx, pathEffect = dash))
             }
         }
@@ -1611,9 +1834,11 @@ private fun VfxOverlayCanvas(
 private fun VideoSurfacePreview(
     clipId: String,
     uriString: String,
+    cropConfig: CropConfig = CropConfig(),
     playheadLocalMs: Long,
     isPlaying: Boolean,
     playbackSpeed: Float,
+    onVideoDimensions: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1626,10 +1851,10 @@ private fun VideoSurfacePreview(
         var lastSeekTargetMs by remember(clipId, uriString) { mutableStateOf(-1L) }
         var lastPlayingSeekWallMs by remember(clipId, uriString) { mutableStateOf(0L) }
 
-        // Keep latest state accessible inside TextureView/MediaPlayer async callbacks
         val latestPlayheadLocalMs by rememberUpdatedState(playheadLocalMs)
         val latestIsPlaying by rememberUpdatedState(isPlaying)
         val latestPlaybackSpeed by rememberUpdatedState(playbackSpeed)
+        val latestCropConfig by rememberUpdatedState(cropConfig)
 
         DisposableEffect(clipId, uriString) {
             onDispose {
@@ -1704,23 +1929,41 @@ private fun VideoSurfacePreview(
             }
         }
 
-        Box(modifier = modifier) {
+        Box(modifier = modifier.clipToBounds()) {
             if (!isPrepared) {
                 val cachedThumb = remember(uriString, playheadLocalMs / 5000L) {
                     TimelineThumbnailCache.findNearest(uriString, playheadLocalMs)
                 }
                 if (cachedThumb != null && !cachedThumb.isRecycled) {
-                    Image(
-                        bitmap = cachedThumb.asImageBitmap(),
-                        contentDescription = null,
-                        contentScale = ContentScale.Crop,
+                    CroppedBitmapImage(
+                        bitmap = cachedThumb,
+                        cropConfig = cropConfig,
+                        colorFilter = ColorFilter.colorMatrix(ColorGradingEngine.buildComposeColorMatrix(LumetriColorGrade())),
                         modifier = Modifier.fillMaxSize()
                     )
                 }
             }
 
             AndroidView(
-                modifier = Modifier.fillMaxSize(),
+                modifier = Modifier
+                    .fillMaxSize()
+                    .then(
+                        if (cropConfig.isActive && !cropConfig.fillFrame && videoW > 0 && videoH > 0) {
+                            Modifier.clip(GenericShape { size, _ ->
+                                val c = cropConfig.normalized()
+                                val cropW = (c.right - c.left) * videoW
+                                val cropH = (c.bottom - c.top) * videoH
+                                val s = minOf(size.width / cropW.coerceAtLeast(1f), size.height / cropH.coerceAtLeast(1f))
+                                val dw = (cropW * s).coerceIn(2f, size.width)
+                                val dh = (cropH * s).coerceIn(2f, size.height)
+                                val dl = (size.width - dw) * 0.5f
+                                val dt = (size.height - dh) * 0.5f
+                                addRect(Rect(dl, dt, dl + dw, dt + dh))
+                            })
+                        } else {
+                            Modifier
+                        }
+                    ),
                 factory = { ctx ->
                     TextureView(ctx).apply {
                         val textureView = this
@@ -1742,7 +1985,8 @@ private fun VideoSurfacePreview(
                                             if (w > 0 && h > 0) {
                                                 videoW = w
                                                 videoH = h
-                                                applyCenterCropTransform(textureView, textureView.width.coerceAtLeast(width), textureView.height.coerceAtLeast(height), w, h)
+                                                onVideoDimensions(w, h)
+                                                applyVideoCropTransform(textureView, textureView.width.coerceAtLeast(width), textureView.height.coerceAtLeast(height), w, h, latestCropConfig)
                                             }
                                         }
                                         setOnPreparedListener { readyMp ->
@@ -1750,7 +1994,8 @@ private fun VideoSurfacePreview(
                                             readyMp.setVolume(0f, 0f)
                                             videoW = readyMp.videoWidth.coerceAtLeast(16)
                                             videoH = readyMp.videoHeight.coerceAtLeast(9)
-                                            applyCenterCropTransform(textureView, textureView.width.coerceAtLeast(width), textureView.height.coerceAtLeast(height), videoW, videoH)
+                                            onVideoDimensions(videoW, videoH)
+                                            applyVideoCropTransform(textureView, textureView.width.coerceAtLeast(width), textureView.height.coerceAtLeast(height), videoW, videoH, latestCropConfig)
                                             val dur = readyMp.duration.toLong().coerceAtLeast(1L)
                                             val targetMs = latestPlayheadLocalMs.coerceIn(0L, (dur - 1L).coerceAtLeast(0L))
                                             seekSurfaceMp(readyMp, targetMs, exact = true)
@@ -1776,7 +2021,7 @@ private fun VideoSurfacePreview(
                             }
 
                             override fun onSurfaceTextureSizeChanged(surfaceTexture: SurfaceTexture, width: Int, height: Int) {
-                                applyCenterCropTransform(textureView, width, height, videoW, videoH)
+                                applyVideoCropTransform(textureView, width, height, videoW, videoH, latestCropConfig)
                             }
 
                             override fun onSurfaceTextureDestroyed(surfaceTexture: SurfaceTexture): Boolean {
@@ -1795,7 +2040,7 @@ private fun VideoSurfacePreview(
                 },
                 update = { tv ->
                     if (tv.width > 0 && tv.height > 0) {
-                        applyCenterCropTransform(tv, tv.width, tv.height, videoW, videoH)
+                        applyVideoCropTransform(tv, tv.width, tv.height, videoW, videoH, cropConfig)
                     }
                 }
             )
@@ -1813,25 +2058,57 @@ private fun seekSurfaceMp(mp: MediaPlayer, targetMs: Long, exact: Boolean) {
     }
 }
 
-private fun applyCenterCropTransform(view: TextureView, viewW: Int, viewH: Int, videoW: Int, videoH: Int) {
+private fun applyVideoCropTransform(
+    view: TextureView,
+    viewW: Int,
+    viewH: Int,
+    videoW: Int,
+    videoH: Int,
+    cropConfig: CropConfig
+) {
     if (viewW <= 0 || viewH <= 0 || videoW <= 0 || videoH <= 0) return
-    val scaleX = videoW.toFloat() / viewW.toFloat()
-    val scaleY = videoH.toFloat() / viewH.toFloat()
-    val maxScale = maxOf(scaleX, scaleY)
-    val sx = scaleX / minOf(scaleX, scaleY)
-    val sy = scaleY / minOf(scaleX, scaleY)
+    val c = cropConfig.normalized()
+    if (!c.isActive) {
+        val scaleX = videoW.toFloat() / viewW.toFloat()
+        val scaleY = videoH.toFloat() / viewH.toFloat()
+        val minScale = minOf(scaleX, scaleY)
+        val sx = scaleX / minScale
+        val sy = scaleY / minScale
+        val matrix = AndroidMatrix()
+        matrix.setScale(sx, sy, viewW / 2f, viewH / 2f)
+        view.setTransform(matrix)
+        return
+    }
+    val cropW = ((c.right - c.left) * videoW).coerceAtLeast(2f)
+    val cropH = ((c.bottom - c.top) * videoH).coerceAtLeast(2f)
+    val uniformScale = if (c.fillFrame) {
+        maxOf(viewW.toFloat() / cropW, viewH.toFloat() / cropH)
+    } else {
+        minOf(viewW.toFloat() / cropW, viewH.toFloat() / cropH)
+    }
+    val fullW = videoW * uniformScale
+    val fullH = videoH * uniformScale
+    val sx = fullW / viewW.toFloat()
+    val sy = fullH / viewH.toFloat()
+    val cxNorm = (c.left + c.right) * 0.5f
+    val cyNorm = (c.top + c.bottom) * 0.5f
+    val dx = (0.5f - cxNorm) * fullW
+    val dy = (0.5f - cyNorm) * fullH
     val matrix = AndroidMatrix()
-    matrix.setScale(if (maxScale > 0f) sx else 1f, if (maxScale > 0f) sy else 1f, viewW / 2f, viewH / 2f)
+    matrix.setScale(sx, sy, viewW / 2f, viewH / 2f)
+    matrix.postTranslate(dx, dy)
     view.setTransform(matrix)
 }
 
 @Composable
 private fun VideoFramePreview(
     uriString: String,
+    cropConfig: CropConfig = CropConfig(),
     playheadLocalMs: Long,
     colorFilter: ColorFilter,
     chromaKeyEnabled: Boolean = false,
     chromaKeyStrength: Float = 0.45f,
+    onDimensions: (Int, Int) -> Unit = { _, _ -> },
     modifier: Modifier = Modifier
 ) {
     val context = LocalContext.current
@@ -1851,7 +2128,7 @@ private fun VideoFramePreview(
         }
     }
 
-    val bucketMs = (playheadLocalMs / 100L) * 100L
+    val bucketMs = (playheadLocalMs / 180L) * 180L
     val bitmap by produceState<Bitmap?>(initialValue = null, uriString, bucketMs, chromaKeyEnabled, chromaKeyStrength) {
         val mmr = retriever ?: return@produceState
         value = kotlinx.coroutines.withContext(kotlinx.coroutines.Dispatchers.IO) {
@@ -1872,11 +2149,14 @@ private fun VideoFramePreview(
         }
     }
 
-    if (bitmap != null) {
-        Image(
-            bitmap = bitmap!!.asImageBitmap(),
-            contentDescription = "Video frame",
-            contentScale = ContentScale.Crop,
+    val bmp = bitmap
+    if (bmp != null && !bmp.isRecycled) {
+        LaunchedEffect(bmp) {
+            onDimensions(bmp.width, bmp.height)
+        }
+        CroppedBitmapImage(
+            bitmap = bmp,
+            cropConfig = cropConfig,
             colorFilter = colorFilter,
             modifier = modifier
         )
@@ -1890,7 +2170,10 @@ private fun TextAndLowerThirdOverlay(
     clip: TimelineClip,
     playheadMs: Long,
     xform: EvaluatedTransform,
-    isSelected: Boolean
+    isSelected: Boolean,
+    canvasWidthPx: Float,
+    densityVal: Float,
+    onEditTextClip: () -> Unit = {}
 ) {
     val cfg = clip.textConfig ?: return
     val fontFamily = CustomFontManager.resolveComposeFontFamily(cfg.fontId, cfg.customFontPath)
@@ -1907,11 +2190,13 @@ private fun TextAndLowerThirdOverlay(
         StudioTextAlign.RIGHT -> Alignment.End
     }
 
+    val localMs = (playheadMs - clip.startMs).coerceAtLeast(0L)
     val progress = if (clip.durationMs > 0L) {
-        ((playheadMs - clip.startMs).toFloat() / clip.durationMs.toFloat()).coerceIn(0f, 1f)
+        (localMs.toFloat() / clip.durationMs.toFloat()).coerceIn(0f, 1f)
     } else 0f
+    val loopPhase = (localMs % 2200L) / 2200f
 
-    val visibleText = if (xform.textRevealFraction < 0.999f) {
+    val baseRevealedText = if (xform.textRevealFraction < 0.999f) {
         when {
             xform.textWordMode -> {
                 val words = cfg.text.split(" ")
@@ -1932,9 +2217,47 @@ private fun TextAndLowerThirdOverlay(
         cfg.text
     }
 
-    val gradientBrush = if (cfg.useGradient && !cfg.karaokeHighlight) {
-        Brush.linearGradient(listOf(Color(cfg.gradientStartHex), Color(cfg.gradientEndHex)))
-    } else null
+    val visibleText = if (cfg.liveEffect == TextLiveEffect.TYPEWRITER_CURSOR && baseRevealedText.isNotEmpty()) {
+        val typeFrac = (progress / 0.65f).coerceIn(0.08f, 1f)
+        val keepChars = (baseRevealedText.length * typeFrac).roundToInt().coerceIn(1, baseRevealedText.length)
+        val showCursor = ((localMs / 350L) % 2L) == 0L
+        if (showCursor) baseRevealedText.take(keepChars) + "▌" else baseRevealedText.take(keepChars)
+    } else {
+        baseRevealedText
+    }
+
+    val liveAlpha = when (cfg.liveEffect) {
+        TextLiveEffect.NEON_FLICKER -> {
+            val s = sin(localMs * 0.022f)
+            if (s < -0.78f) 0.54f else 1f
+        }
+        TextLiveEffect.PULSE_GLOW -> 0.86f + 0.14f * sin(localMs * 0.0045f)
+        else -> 1f
+    }
+
+    val liveOffsetX = if (cfg.liveEffect == TextLiveEffect.GLITCH_RGB && abs(sin(localMs * 0.024f)) > 0.72f) {
+        (sin(localMs * 0.091f) * 5f).roundToInt()
+    } else 0
+    val liveOffsetY = if (cfg.liveEffect == TextLiveEffect.WAVE_BOUNCE) {
+        (sin(localMs * 0.007f) * 6f).roundToInt()
+    } else 0
+
+    val gradientBrush = when {
+        cfg.liveEffect == TextLiveEffect.SHIMMER_SWEEP && !cfg.karaokeHighlight -> {
+            val c1 = if (cfg.useGradient) Color(cfg.gradientStartHex) else mainColor
+            val c2 = if (cfg.useGradient) Color(cfg.gradientEndHex) else accentColor
+            val sweepX = loopPhase * canvasWidthPx.coerceAtLeast(240f)
+            Brush.linearGradient(
+                colors = listOf(c1, Color.White, c2, c1),
+                start = Offset(sweepX - 140f, 0f),
+                end = Offset(sweepX + 140f, 90f)
+            )
+        }
+        cfg.useGradient && !cfg.karaokeHighlight -> {
+            Brush.linearGradient(listOf(Color(cfg.gradientStartHex), Color(cfg.gradientEndHex)))
+        }
+        else -> null
+    }
 
     val annotatedText = if (cfg.karaokeHighlight) {
         val words = visibleText.split(" ")
@@ -1952,13 +2275,13 @@ private fun TextAndLowerThirdOverlay(
                 if (idx < words.lastIndex) append(" ")
             }
         }
-    } else if (xform.splitCharWave > 0.05f) {
+    } else if (xform.splitCharWave > 0.05f || cfg.liveEffect == TextLiveEffect.WAVE_BOUNCE) {
         buildAnnotatedString {
             visibleText.forEachIndexed { i, ch ->
-                val wave = sin(playheadMs * 0.025f + i * 0.65f)
+                val wave = sin(playheadMs * 0.015f + i * 0.65f)
                 withStyle(
                     SpanStyle(
-                        color = mainColor.copy(alpha = (0.72f + 0.28f * wave).coerceIn(0.4f, 1f)),
+                        color = mainColor.copy(alpha = (0.76f + 0.24f * wave).coerceIn(0.45f, 1f)),
                         fontWeight = FontWeight.Bold
                     )
                 ) {
@@ -1974,10 +2297,16 @@ private fun TextAndLowerThirdOverlay(
         }
     }
 
-    val fontSize = (cfg.fontSizeSp * 0.72f).sp
-    val lineHeight = (cfg.fontSizeSp * 0.72f * cfg.lineHeightMult.coerceIn(0.85f, 2.2f)).sp
+    val canvasScale = (canvasWidthPx / (380f * densityVal.coerceAtLeast(1f))).coerceIn(0.62f, 2.2f)
+    val fontSize = (cfg.fontSizeSp * 0.85f * canvasScale).sp
+    val lineHeight = (cfg.fontSizeSp * 0.85f * canvasScale * cfg.lineHeightMult.coerceIn(0.85f, 2.2f)).sp
     val letterSpacing = (cfg.letterSpacingSp + xform.textSpacingBoostSp).sp
-    val effShadowRadius = maxOf(cfg.shadowRadius, xform.shadowStrength * 14f)
+    val baseShadow = maxOf(cfg.shadowRadius, xform.shadowStrength * 14f)
+    val effShadowRadius = when (cfg.liveEffect) {
+        TextLiveEffect.PULSE_GLOW -> baseShadow.coerceAtLeast(10f) * (0.85f + 0.55f * abs(sin(localMs * 0.0045f)))
+        TextLiveEffect.NEON_FLICKER -> baseShadow.coerceAtLeast(18f)
+        else -> baseShadow
+    }
     val shadow = if (effShadowRadius > 0.2f) {
         Shadow(
             color = Color(cfg.shadowColorHex),
@@ -2015,6 +2344,8 @@ private fun TextAndLowerThirdOverlay(
     Box(
         modifier = Modifier
             .padding(horizontal = 14.dp)
+            .alpha(liveAlpha)
+            .offset { IntOffset(liveOffsetX, liveOffsetY) }
             .then(borderMod)
             .then(
                 if (hasCard) {
@@ -2043,6 +2374,51 @@ private fun TextAndLowerThirdOverlay(
             }
             Column(horizontalAlignment = colHorizontal) {
                 Box {
+                    if (cfg.liveEffect == TextLiveEffect.SHADOW_3D_POP) {
+                        for (step in 3 downTo 1) {
+                            Text(
+                                text = visibleText,
+                                textAlign = textAlignment,
+                                modifier = Modifier.offset(x = (step * 1.8f).dp, y = (step * 1.8f).dp),
+                                style = TextStyle(
+                                    color = Color(cfg.shadowColorHex).copy(alpha = 0.9f),
+                                    fontFamily = fontFamily,
+                                    fontWeight = FontWeight.Bold,
+                                    fontSize = fontSize,
+                                    lineHeight = lineHeight,
+                                    letterSpacing = letterSpacing
+                                )
+                            )
+                        }
+                    }
+                    if (cfg.liveEffect == TextLiveEffect.GLITCH_RGB) {
+                        Text(
+                            text = visibleText,
+                            textAlign = textAlignment,
+                            modifier = Modifier.offset(x = (-2.5).dp, y = (-1).dp),
+                            style = TextStyle(
+                                color = Color(0xCC00E5FF),
+                                fontFamily = fontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = fontSize,
+                                lineHeight = lineHeight,
+                                letterSpacing = letterSpacing
+                            )
+                        )
+                        Text(
+                            text = visibleText,
+                            textAlign = textAlignment,
+                            modifier = Modifier.offset(x = 2.5.dp, y = 1.dp),
+                            style = TextStyle(
+                                color = Color(0xCCFF2E93),
+                                fontFamily = fontFamily,
+                                fontWeight = FontWeight.Bold,
+                                fontSize = fontSize,
+                                lineHeight = lineHeight,
+                                letterSpacing = letterSpacing
+                            )
+                        )
+                    }
                     if (cfg.strokeWidthPx > 0.2f) {
                         Text(
                             text = visibleText,
@@ -2082,11 +2458,33 @@ private fun TextAndLowerThirdOverlay(
                     Text(
                         text = cfg.subtitle,
                         fontFamily = fontFamily,
-                        fontSize = (cfg.fontSizeSp * 0.44f).sp,
+                        fontSize = (cfg.fontSizeSp * 0.48f * canvasScale).sp,
                         color = accentColor,
                         fontWeight = FontWeight.Medium,
                         textAlign = textAlignment
                     )
+                }
+            }
+        }
+
+        if (isSelected) {
+            Surface(
+                onClick = onEditTextClip,
+                color = AmberDocumentary,
+                shape = RoundedCornerShape(10.dp),
+                modifier = Modifier
+                    .align(Alignment.TopEnd)
+                    .offset(x = 6.dp, y = (-12).dp)
+                    .minimumInteractiveComponentSize()
+                    .testTag("preview_edit_text_btn")
+            ) {
+                Row(
+                    modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(3.dp)
+                ) {
+                    Icon(Icons.Default.Edit, contentDescription = "Edit Text", tint = StudioObsidian, modifier = Modifier.size(12.dp))
+                    Text("এডিট", fontSize = 10.sp, fontWeight = FontWeight.ExtraBold, color = StudioObsidian)
                 }
             }
         }
